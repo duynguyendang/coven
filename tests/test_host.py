@@ -2219,3 +2219,10 @@ def test_no_host_step_swallows_an_exception_without_saying_so():
                 if all(isinstance(s, (ast.Pass, ast.Continue)) or (isinstance(s, ast.Return) and (s.value is None or isinstance(s.value, ast.Constant))) for s in node.body):
                     silent.append(f"{f.name}:{node.lineno}")
     assert not silent, silent
+
+
+def test_the_start_of_a_run_reports_refused_events_without_an_import_error(repo, monkeypatch):
+    FakeCloud().install(monkeypatch)
+    said = []
+    host.Host(repo, slots=1, runner=Runner(), only=["elf"], out=said.append).run(once=True)
+    assert not [s for s in said if "refused-event check skipped" in s], said

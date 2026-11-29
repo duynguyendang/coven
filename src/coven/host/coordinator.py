@@ -546,7 +546,7 @@ class Host(_Intake, _Branches):
             self.out(f"host: stopped {stopped} kiro-cli run(s) an earlier host process of this working copy left running")
         self.presence(force=True)
         try:
-            from . import logs
+            from .. import logs
 
             refused = logs.recent_rejected(self.root)
             if refused:
