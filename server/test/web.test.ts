@@ -27,6 +27,7 @@ const FLOW_ID: string = FLOW_EVENTS.find((e) => e.type === "flow_started")!.flow
 let s: TestServer;
 let dom: JSDOM;
 const errors: string[] = [];
+const activeIntervals = new Map<number, number>(); // id -> delay, for the page's setInterval handles
 const streams: { emit: (kind: string, data: Json) => void }[] = [];
 const wait = (ms = 80) => new Promise((resolve) => setTimeout(resolve, ms));
 const doc = () => dom.window.document;
@@ -142,6 +143,10 @@ before(async () => {
     beforeParse(window) {
       window.localStorage.setItem("coven_token", "dev");
       (window as any).fetch = (url: string, init?: RequestInit) => fetch(new URL(url, s.base), init);
+      const setIntervalReal = window.setInterval.bind(window);
+      const clearIntervalReal = window.clearInterval.bind(window);
+      (window as any).setInterval = (fn: () => void, ms?: number, ...args: unknown[]) => { const id = setIntervalReal(fn, ms, ...args) as unknown as number; activeIntervals.set(id, Number(ms)); return id; };
+      (window as any).clearInterval = (id?: number) => { if (id != null) activeIntervals.delete(id); clearIntervalReal(id); };
       // A controllable EventSource: tests push messages through `streams`.
       (window as any).EventSource = class {
         onopen: (() => void) | null = null;
@@ -2787,5 +2792,127 @@ describe("loading states of session detail and the thread box", () => {
     assert.match(html, /prefers-reduced-motion: reduce\) \{ \.skel \.bar, \.skel progress:indeterminate \{ animation: none; \}/);
     const css = html.split("\n").filter((l) => /^\s*\.skel/.test(l)).join("\n");
     assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgb\(/i, "colours are Astryx tokens only");
+  });
+});
+
+/** Earlier tests sign out; sign in again as a person would. */
+async function signIn(): Promise<void> {
+  if (!doc().body.classList.contains("signed-out")) return;
+  (doc().getElementById("token-input") as HTMLInputElement).value = "dev";
+  doc().getElementById("login-form")!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  await wait(800);
+}
+
+describe("admin password dialog and sign-in hygiene", () => {
+  const pageWrites = () => {
+    const calls: { url: string; authorization: string }[] = [];
+    const real = (dom.window as any).fetch;
+    (dom.window as any).fetch = (url: string, init?: RequestInit) => {
+      if (init?.method === "POST" && /\/v1\/board\/accept$/.test(String(url))) {
+        const authorization = String(((init.headers || {}) as Record<string, string>).Authorization);
+        calls.push({ url: String(url), authorization });
+        // this cloud keeps decisions for its admin password
+        return Promise.resolve(authorization === "Bearer s3cret" ? new Response("{}", { status: 201 }) : new Response("{}", { status: 403, statusText: "Forbidden" }));
+      }
+      return real(url, init);
+    };
+    return { calls, restore: () => { (dom.window as any).fetch = real; } };
+  };
+
+  /** A project with one task passed by all three reviewers, so its board offers "Accept & merge all". */
+  const readyBoard = async () => {
+    await signIn();
+    const m = (type: string, payload: Json, ago: number) => ({ ...ev("member_ad", "adm", type, payload, ago), member: "ad" });
+    const review = (job: string, agent: string, ago: number) => [
+      m("task_created", { task: `council#${job}`, title: "Review", agent, review_of: "adm#1", branch: "coven/adm-1", expects: "review" }, ago),
+      m("task_status", { task: `council#${job}`, state: "answered", agent, verdict: "pass", detail: "verdict: pass" }, ago - 1)];
+    await send("adm", "member_ad", [
+      m("spec_artifact_updated", { artifact: "tasks", spec: "adm", total: 1, done: 0, in_progress: 0, queued: 0, optional: 0, tasks: [{ task_id: "1", title: "Thing", status: "not_started", paths: ["p/"] }] }, 100),
+      m("task_status", { task: "adm#1", state: "submitted", agent: "green-witch", branch: "coven/adm-1", branch_host: "h_0000cccc", host_id: "h_0000cccc" }, 90),
+      ...review("a-t", "white-hat", 89), ...review("a-x", "black-hat", 87), ...review("a-d", "elder-witch", 85)]);
+    await go("#/board/adm", 700);
+    openColumn("review");
+  };
+
+  test("a decision that needs the admin password opens a masked dialog, never window.prompt(), and keeps it for the tab only", async () => {
+    const prompts: string[] = [];
+    (dom.window as any).confirm = () => true;
+    (dom.window as any).prompt = (message: string) => { prompts.push(message); return "typed-in-prompt"; };
+    dom.window.localStorage.removeItem("coven_admin");
+    dom.window.sessionStorage.removeItem("coven_admin");
+    await readyBoard();
+    const batch = doc().querySelector('[data-key="batch-accept-review:ready:-"]') as HTMLButtonElement;
+    assert.ok(batch, "the Accept batch is on the board");
+    const rec = pageWrites();
+    try {
+      batch.click();
+      await wait(400);
+      const dialog = doc().getElementById("admin-dialog") as any;
+      const input = doc().getElementById("admin-input") as HTMLInputElement;
+      assert.equal(dialog.open, true, "the dialog is open");
+      assert.equal(input.type, "password");
+      assert.equal(input.getAttribute("autocomplete"), "off");
+      assert.deepEqual(prompts, [], "window.prompt() is not used");
+      input.value = "s3cret";
+      doc().getElementById("admin-form")!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+      await wait(500);
+      assert.equal(dialog.open, false);
+      assert.equal(input.value, "", "the field is wiped");
+      assert.equal(dom.window.sessionStorage.getItem("coven_admin"), "s3cret", "kept for this tab");
+      assert.equal(dom.window.localStorage.getItem("coven_admin"), null, "never in localStorage");
+      assert.deepEqual(rec.calls.map((c) => c.authorization), ["Bearer dev", "Bearer s3cret"], "tried, asked once, tried again with the admin password");
+    } finally { rec.restore(); }
+    await go("#/");
+  });
+
+  test("cancelling the dialog sends nothing more", async () => {
+    dom.window.sessionStorage.removeItem("coven_admin");
+    await readyBoard();
+    const rec = pageWrites();
+    try {
+      (doc().querySelector('[data-key="batch-accept-review:ready:-"]') as HTMLButtonElement).click();
+      await wait(400);
+      const dialog = doc().getElementById("admin-dialog") as any;
+      assert.equal(dialog.open, true);
+      (doc().getElementById("admin-cancel") as HTMLButtonElement).click();
+      await wait(400);
+      assert.equal(dialog.open, false);
+      assert.deepEqual(rec.calls.map((c) => c.authorization), ["Bearer dev"], "no second attempt");
+      assert.equal(dom.window.sessionStorage.getItem("coven_admin"), null);
+    } finally { rec.restore(); }
+    await go("#/");
+  });
+
+  test("?token= is removed from the address bar after sign-in", async () => {
+    const other = await JSDOM.fromURL(`${s.base}/?token=dev&keep=1`, {
+      runScripts: "dangerously", pretendToBeVisual: true, virtualConsole: new VirtualConsole(),
+      beforeParse(window) {
+        (window as any).fetch = (url: string, init?: RequestInit) => fetch(new URL(url, s.base), init);
+        (window as any).EventSource = class { addEventListener() {} close() {} };
+        const D = (window as any).HTMLDialogElement.prototype;
+        if (typeof D.showModal !== "function") { D.showModal = function () { this.setAttribute("open", ""); }; D.close = function () { this.removeAttribute("open"); }; }
+        (window as any).HTMLElement.prototype.scrollIntoView = () => {};
+      },
+    });
+    try {
+      await wait(600);
+      assert.equal(other.window.location.search, "?keep=1", "token is gone, other parameters stay");
+      assert.equal(other.window.location.href.includes("token="), false);
+    } finally { other.window.close(); }
+  });
+});
+
+describe("polling timers", () => {
+  test("signing in again leaves exactly one set of background polls", async () => {
+    await signIn();
+    const polls = () => [...activeIntervals.values()].filter((ms) => ms === 10000 || ms === 5000).sort();
+    const before = polls();
+    assert.ok(before.includes(5000) && before.includes(10000), "the fleet poll and the chat poll are running");
+    for (let i = 0; i < 2; i++) {
+      (doc().getElementById("token-input") as HTMLInputElement).value = "dev";
+      doc().getElementById("login-form")!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+      await wait(600);
+    }
+    assert.deepEqual(polls(), before, "the same polls after two re-logins, not more");
   });
 });

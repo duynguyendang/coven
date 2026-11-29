@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import coven
 from coven import council, guard, host
 
 
@@ -128,7 +129,7 @@ def test_the_guard_denies_a_write_outside_the_declared_paths(tmp_path):
 
 
 def test_coven_guard_reads_the_declared_paths_from_the_run_and_exits_2(tmp_path):
-    src = str(Path(host.__file__).resolve().parent.parent)
+    src = str(Path(coven.__file__).resolve().parent.parent)
     payload = json.dumps({**_write("web/index.html"), "cwd": str(tmp_path)})
     env = {**os.environ, "PYTHONPATH": src, "COVEN_PATHS": json.dumps(["src/cart/"])}
     done = subprocess.run([sys.executable, "-m", "coven.cli", "guard"], input=payload, capture_output=True, text=True, env=env, cwd=tmp_path)
@@ -141,7 +142,7 @@ def test_coven_guard_reads_the_declared_paths_from_the_run_and_exits_2(tmp_path)
 def test_a_build_run_gives_the_hook_its_paths_and_command_and_the_dev_agent_has_the_hook(tmp_path):
     env = host._build_env(tmp_path, "h", "green-witch", "s#1", {"paths": ["src/cart/"]})
     assert json.loads(env["COVEN_PATHS"]) == ["src/cart/"] and env["COVEN_GUARD"].endswith("-m coven.cli")
-    agent = json.loads((Path(host.__file__).resolve().parents[2] / ".kiro" / "agents" / "green-witch.json").read_text())
+    agent = json.loads((Path(coven.__file__).resolve().parents[2] / ".kiro" / "agents" / "green-witch.json").read_text())
     (hook,) = [h for h in agent["hooks"] if h["trigger"] == "PreToolUse"]
     assert hook["matcher"] == "write" and hook["action"]["command"] == "${COVEN_GUARD:-true} guard"
     unset = subprocess.run(["sh", "-c", hook["action"]["command"]], env={"PATH": os.environ["PATH"]}, capture_output=True)
@@ -180,7 +181,7 @@ def test_a_stopping_host_stops_its_own_runs():
 
 
 def test_the_guard_never_makes_a_coven_folder_outside_a_repository(tmp_path):
-    src = str(Path(host.__file__).resolve().parent.parent)
+    src = str(Path(coven.__file__).resolve().parent.parent)
     payload = json.dumps({"tool_name": "fs_read", "tool_input": {"path": ".env"}, "cwd": str(tmp_path)})
     done = subprocess.run([sys.executable, "-m", "coven.cli", "guard"], input=payload, capture_output=True, text=True,
                           env={**os.environ, "PYTHONPATH": src}, cwd=tmp_path)

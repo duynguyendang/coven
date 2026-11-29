@@ -1300,12 +1300,12 @@ def test_no_code_path_pushes_except_a_persons_request():
     import inspect
     import re as _re
 
-    src = Path(host.__file__).parent
-    calls = [(f.name, line.strip()) for f in sorted(src.glob("*.py")) for line in f.read_text().splitlines() if '"push"' in line and "git" in line]
-    assert all(name == "host.py" for name, _ in calls) and len(calls) == 3, calls
+    files = sorted(Path(host.__file__).parent.glob("*.py"))  # the host package: every module of it
+    calls = [(f.name, line.strip()) for f in files for line in f.read_text().splitlines() if '"push"' in line and "git" in line]
+    assert {name for name, _ in calls} <= {"git_ops.py", "pushes.py"} and len(calls) == 3, calls
     allowed = inspect.getsource(host.push_branch) + inspect.getsource(host.merge_into_base) + inspect.getsource(host.drop_branch)
     assert all(line in allowed for _, line in calls), "a push outside push_branch, merge_into_base and drop_branch"
-    text = Path(host.__file__).read_text()
+    text = "\n".join(f.read_text() for f in files)
     callers = {m.group(1) for m in _re.finditer(r"^def (\w+)\(", text, _re.M)
                if _re.search(r"\b(merge_into_base|drop_branch)\(", inspect.getsource(getattr(host, m.group(1))).split("\n", 1)[1])}
     # prune_branches deletes on origin only coven/ branches whose commits are all in the base, on a host that prunes (AGENTS.md rule 2)
@@ -2149,3 +2149,73 @@ def test_a_clean_merge_is_committed_by_the_host_and_a_current_branch_is_left_alo
     assert len(git(path, "log", "-1", "--format=%P").split()) == 2
     assert host.merge_base(path, task, "main") == ("current", [])
     assert "conflicts in" not in host.prompt_for(task, "green-witch", "wsl-1")
+
+
+# ------------------------------------------------------------------ the host package: shape, compatibility, logging
+
+
+HOST_PACKAGE = Path(host.__file__).parent
+
+
+def test_no_host_module_is_over_800_lines():
+    sizes = {f.name: len(f.read_text().splitlines()) for f in HOST_PACKAGE.glob("*.py")}
+    assert sizes and all(n <= 800 for n in sizes.values()), sizes
+
+
+def test_every_name_a_host_module_defines_is_still_on_coven_host():
+    import ast
+
+    missing = []
+    for f in HOST_PACKAGE.glob("*.py"):
+        if f.name == "__init__.py":
+            continue
+        for node in ast.parse(f.read_text()).body:
+            names = [node.name] if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else \
+                [t.id for t in getattr(node, "targets", []) if isinstance(t, ast.Name)] + ([node.target.id] if isinstance(node, ast.AnnAssign) else [])
+            missing += [f"{f.name}:{n}" for n in names if not hasattr(host, n) and n not in ("_Intake", "_Branches")]
+    assert not missing, missing
+
+
+def test_replacing_a_name_on_the_package_reaches_the_module_that_uses_it(monkeypatch):
+    """What `monkeypatch.setattr(host, "_status", fake)` has always done, though `_status` is now used by several modules."""
+    original = host._status
+    seen = []
+    monkeypatch.setattr(host, "_status", lambda *a, **k: seen.append(a[2]))
+    assert host.common._status is host._status and host.build._status is host._status and host.requests._status is host._status
+    host.build._status(Path("."), "shop#1", "failed", "x")  # a call from inside another module than the one that defines it
+    assert seen == ["failed"]
+    monkeypatch.undo()
+    assert host._status is original and host.build._status is original, "and putting it back is seen everywhere too"
+
+
+def test_a_swallowed_error_is_logged_once_with_its_task_and_error_type(caplog, monkeypatch):
+    import logging
+
+    host._SWALLOWED.clear()
+    with caplog.at_level(logging.WARNING, logger="coven.host"):
+        host._swallowed("Host._pushes", ValueError("no route"), "shop#1")
+        host._swallowed("Host._pushes", ValueError("no route"), "shop#1")  # a poll loop: not again
+        host._swallowed("Host._pushes", ValueError("no route"), "shop#2")  # another task is another line
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == ["host: Host._pushes skipped for shop#1: ValueError: no route", "host: Host._pushes skipped for shop#2: ValueError: no route"]
+    clock = iter([0.0, host.SWALLOWED_REPEAT + 1])
+    monkeypatch.setattr(host.common.time, "monotonic", lambda: next(clock))
+    host._SWALLOWED.clear()
+    with caplog.at_level(logging.WARNING, logger="coven.host"):
+        caplog.clear()
+        host._swallowed("x", KeyError("k"))
+        host._swallowed("x", KeyError("k"))
+    assert len(caplog.records) == 2, "the same error is said again after a while"
+
+
+def test_no_host_step_swallows_an_exception_without_saying_so():
+    """Every `except Exception` that only passes, continues or returns a constant calls `_swallowed` (or reports another way)."""
+    import ast
+
+    silent = []
+    for f in HOST_PACKAGE.glob("*.py"):
+        for node in ast.walk(ast.parse(f.read_text())):
+            if isinstance(node, ast.ExceptHandler) and (node.type is None or getattr(node.type, "id", "") == "Exception"):
+                if all(isinstance(s, (ast.Pass, ast.Continue)) or (isinstance(s, ast.Return) and (s.value is None or isinstance(s.value, ast.Constant))) for s in node.body):
+                    silent.append(f"{f.name}:{node.lineno}")
+    assert not silent, silent

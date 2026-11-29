@@ -80,3 +80,23 @@ def test_redaction_failed_detects_a_surviving_key():
 
     assert redaction_failed(dirty) is True
     assert redaction_failed(redact_event(dirty)) is False
+
+
+def test_command_is_reduced_to_its_program_not_dropped():
+    """`command` is not a dropped key, so the reduction to one word is the only rule that applies to it."""
+    from coven.redact import DROP_KEYS
+
+    assert "command" not in DROP_KEYS
+    assert redact_event({"payload": {"command": "curl -H 'x: y' https://example.com"}})["payload"] == {"command": "curl …"}
+
+
+def test_newer_credential_formats_are_redacted_and_prose_is_not():
+    from coven.redact import redact_text
+
+    fine_grained = "github_pat_11ABCDEFG0abcdefghijkl_0123456789abcdefghijklmnopqrstuvwxyz"
+    assert redact_text(f"token {fine_grained}") == "token [REDACTED:github_pat]"
+    assert redact_text("key sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv0123") == "key [REDACTED:anthropic_key]"
+    assert redact_text("AIzaSyA1234567890abcdefghijklmnopqrstuv") == "[REDACTED:google_api_key]"
+    assert redact_text("Authorization: Bearer abcdef0123456789abcdef0123") == "Authorization: [REDACTED:bearer_token]"
+    for prose in ("Bearer authentication is required", "the Bearer token is sent in a header", "Bearer abc123", "Bearer ٠١٢٣٤٥٦٧٨٩٠١٢٣٤٥٦٧٨٩٠١٢٣"):
+        assert redact_text(prose) == prose, prose

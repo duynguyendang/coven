@@ -185,6 +185,30 @@ def test_a_merge_runs_the_configured_check_and_fast_forwards_a_remote_free_repo(
     assert (app / "new.py").exists()
 
 
+def _branch_with_new_file(app):
+    git(app, "checkout", "-qb", "coven/x-1")
+    (app / "new.py").write_text("x = 1\n")
+    git(app, "add", "-A")
+    git(app, "commit", "-qm", "work")
+    git(app, "checkout", "-q", "main")
+
+
+def test_a_merge_check_from_a_config_that_git_tracks_is_not_run(app, monkeypatch):
+    """Whoever can push a `.coven/config.json` could name any shell command: the host runs one only if its own environment says so."""
+    monkeypatch.delenv("COVEN_MERGE_CHECK", raising=False)
+    _branch_with_new_file(app)
+    config.save_config({"merge_check": "touch ran-the-committed-check"}, app)
+    git(app, "add", "-f", ".coven/config.json")
+    git(app, "commit", "-qm", "commit the config")
+    before = git(app, "rev-parse", "main")
+    result = host.merge_into_base(app, "coven/x-1", "main", "merge-x-1", "merge", "merge-x-1.log")
+    assert result["ok"] is False and "tracks" in result["why"] and "COVEN_MERGE_CHECK" in result["why"]
+    assert git(app, "rev-parse", "main") == before and not list(app.rglob("ran-the-committed-check"))
+    # the person's own environment is trusted, even with the tracked file present
+    monkeypatch.setenv("COVEN_MERGE_CHECK", "test -f new.py")
+    assert host.merge_into_base(app, "coven/x-1", "main", "merge-x-1", "merge", "merge-x-1.log")["ok"] is True
+
+
 def test_the_base_branch_is_the_named_one_else_the_checked_out_one(app):
     git(app, "checkout", "-qb", "feature")
     assert work.base_branch(app) == "feature"

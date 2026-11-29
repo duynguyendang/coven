@@ -17,6 +17,7 @@ import signal
 import socket
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterable
@@ -79,8 +80,50 @@ def pid_alive(pid: int | None) -> bool:
     return True
 
 
-_TASKS: dict[str, tuple[str, str | None]] = {}  # run_id -> (task_id, spec), learned as events pass through
-_PROGRESS: dict[tuple[str, str], tuple] = {}    # (repo root, spec) -> last progress sent
+CACHE_LIMIT = 1000
+
+
+class _Cache:
+    """A small thread-safe map that forgets its least recently used entry beyond `limit`. The relay's frame handlers run on
+    several threads and `relay up --machine` lives for weeks across many repositories, so a plain dict would race and grow."""
+
+    def __init__(self, limit: int = CACHE_LIMIT) -> None:
+        self._limit, self._items, self._lock = limit, OrderedDict(), threading.Lock()
+
+    def get(self, key, default=None):
+        with self._lock:
+            if key not in self._items:
+                return default
+            self._items.move_to_end(key)
+            return self._items[key]
+
+    def __contains__(self, key) -> bool:
+        with self._lock:
+            return key in self._items
+
+    def __getitem__(self, key):
+        with self._lock:
+            self._items.move_to_end(key)
+            return self._items[key]
+
+    def __setitem__(self, key, value) -> None:
+        with self._lock:
+            self._items[key] = value
+            self._items.move_to_end(key)
+            while len(self._items) > self._limit:
+                self._items.popitem(last=False)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._items)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+
+
+_TASKS = _Cache()     # run_id -> (task_id, spec), learned as events pass through
+_PROGRESS = _Cache()  # (repo root, spec) -> last progress sent
 
 
 def _current_task(run_id: str, root: Path) -> tuple[str | None, str | None]:
@@ -195,18 +238,19 @@ def _consecutive(items: list) -> list[list]:
     return chunks
 
 
-def _post(httpx, cloud: str, token: str, items: list, root: Path) -> bool:
-    """Send one chunk. True means it is settled (accepted, or can never be accepted)."""
+def _post(httpx, cloud: str, token: str, items: list, root: Path, client=None) -> bool:
+    """Send one chunk. True means it is settled (accepted, or can never be accepted). `client` is the pump's shared
+    `httpx.Client` (one connection pool for pushes and heartbeats); without one the module's own `post` is used."""
     first = items[0].event
     payload = {"project_id": first["project_id"], "run_id": first["run_id"], "events": [i.event for i in items]}
     try:
-        response = httpx.post(f"{cloud}/v1/events", json=payload, headers={"Authorization": f"Bearer {token}", "User-Agent": board.USER_AGENT}, timeout=10.0)
+        response = (httpx if client is None else client).post(f"{cloud}/v1/events", json=payload, headers={"Authorization": f"Bearer {token}", "User-Agent": board.USER_AGENT}, timeout=10.0)
     except httpx.HTTPError:
         return False  # offline: keep it, try again next tick
     if response.status_code in (413, 422):
         if len(items) > 1:  # split and retry, so one bad event cannot block the queue
             middle = len(items) // 2
-            return _post(httpx, cloud, token, items[:middle], root) and _post(httpx, cloud, token, items[middle:], root)
+            return _post(httpx, cloud, token, items[:middle], root, client) and _post(httpx, cloud, token, items[middle:], root, client)
         eventlog.quarantine(first, f"cloud answered {response.status_code}", root)
         return True
     if response.status_code >= 300:
@@ -221,7 +265,7 @@ def _post(httpx, cloud: str, token: str, items: list, root: Path) -> bool:
     return True
 
 
-def _push(root: Path, cloud: str | None, token: str | None) -> int:
+def _push(root: Path, cloud: str | None, token: str | None, client=None) -> int:
     if not cloud or not token:
         return 0
     try:
@@ -230,7 +274,7 @@ def _push(root: Path, cloud: str | None, token: str | None) -> int:
         return 0
     sent = 0
     for chunk in _consecutive(eventlog.pending(root, 50, 200 * 1024)):
-        if not _post(httpx, cloud, token, chunk, root):
+        if not _post(httpx, cloud, token, chunk, root, client):
             break
         eventlog.mark_sent(chunk[-1].cursor, root)
         sent += len(chunk)
@@ -239,7 +283,7 @@ def _push(root: Path, cloud: str | None, token: str | None) -> int:
     return sent
 
 
-def _heartbeat(root: Path, cloud: str | None, token: str | None) -> None:
+def _heartbeat(root: Path, cloud: str | None, token: str | None, client=None) -> None:
     if not cloud or not token:
         return
     try:
@@ -264,7 +308,7 @@ def _heartbeat(root: Path, cloud: str | None, token: str | None) -> None:
             "last_event_at": run.get("last_event_at"),
         }
         try:
-            httpx.post(f"{cloud}/v1/heartbeat", json=body, headers={"Authorization": f"Bearer {token}", "User-Agent": board.USER_AGENT}, timeout=5.0)
+            (httpx if client is None else client).post(f"{cloud}/v1/heartbeat", json=body, headers={"Authorization": f"Bearer {token}", "User-Agent": board.USER_AGENT}, timeout=5.0)
         except httpx.HTTPError:
             return
 
@@ -297,8 +341,26 @@ def _listen(socket_path: Path, *, on_unsupported: Callable[[OSError], Path] | No
     return server, socket_path
 
 
+def _client():
+    """One keep-alive connection pool for everything this pump sends (None when httpx is not installed: nothing can be sent)."""
+    try:
+        import httpx
+    except ImportError:
+        return None
+    return httpx.Client(timeout=10.0, limits=httpx.Limits(max_keepalive_connections=10, max_connections=20))
+
+
 def _pump(stopping: threading.Event, targets: Callable[[], Iterable[Target]], on_error: Callable[[Path, str], None]) -> None:
     """Push, heartbeat and prune every target. One repo failing never stops the others."""
+    client = _client()
+    try:
+        _pump_loop(stopping, targets, on_error, client)
+    finally:
+        if client is not None:
+            client.close()
+
+
+def _pump_loop(stopping: threading.Event, targets: Callable[[], Iterable[Target]], on_error: Callable[[Path, str], None], client) -> None:
     last_beat: dict[Path, float] = {}
     last_prune: dict[Path, float] = {}
     last_renew: dict[Path, float] = {}
@@ -306,10 +368,10 @@ def _pump(stopping: threading.Event, targets: Callable[[], Iterable[Target]], on
     while not stopping.is_set():
         for root, cloud, token in list(targets()):
             try:
-                _push(root, cloud, token)
+                _push(root, cloud, token, client)
                 now = time.time()
                 if now - last_beat.get(root, 0.0) >= 5:
-                    _heartbeat(root, cloud, token)
+                    _heartbeat(root, cloud, token, client)
                     last_beat[root] = now
                 if now - last_renew.get(root, 0.0) >= 60:  # keep this working copy's claims alive
                     board.renew_all(root)

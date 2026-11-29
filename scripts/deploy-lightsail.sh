@@ -3,15 +3,24 @@
 # Only run when a person asks. It never touches the VM's .env (tokens) or the database volume, and takes a database copy first.
 #
 #   make deploy                      (or scripts/deploy-lightsail.sh)
-#   COVEN_DEPLOY_HOST=ubuntu@1.2.3.4 COVEN_DEPLOY_KEY=~/.ssh/key COVEN_DEPLOY_URL=https://1-2-3-4.sslip.io make deploy
+#   COVEN_DEPLOY_HOST=ubuntu@1.2.3.4 COVEN_DEPLOY_KEY=~/.ssh/key COVEN_DEPLOY_URL=https://coven.example.com make deploy
 #   scripts/deploy-lightsail.sh --dry-run     show what would be copied, change nothing
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-host="${COVEN_DEPLOY_HOST:-ubuntu@52.220.6.189}"
+# The target is configuration, not code: COVEN_DEPLOY_HOST and COVEN_DEPLOY_URL from the environment or from .env.deploy (git-ignored).
+[ -f "$here/.env.deploy" ] && { set -a; . "$here/.env.deploy"; set +a; }
+if [ -z "${COVEN_DEPLOY_HOST:-}" ] || [ -z "${COVEN_DEPLOY_URL:-}" ]; then
+  echo "deploy: COVEN_DEPLOY_HOST and COVEN_DEPLOY_URL are not set." >&2
+  echo "  Export them, or put them in .env.deploy (git-ignored), for example:" >&2
+  echo "    COVEN_DEPLOY_HOST=ubuntu@203.0.113.10" >&2
+  echo "    COVEN_DEPLOY_URL=https://coven.example.com" >&2
+  exit 1
+fi
+host="$COVEN_DEPLOY_HOST"
 key="${COVEN_DEPLOY_KEY:-$HOME/.ssh/coven-lightsail}"
 dir="${COVEN_DEPLOY_DIR:-/opt/coven}"
-url="${COVEN_DEPLOY_URL:-https://52-220-6-189.sslip.io}"
+url="$COVEN_DEPLOY_URL"
 wait_seconds="${COVEN_DEPLOY_WAIT:-420}"   # a restart replays every stored event into memory (about 2 minutes at 60,000 events)
 dry=0
 [ "${1:-}" = "--dry-run" ] && dry=1

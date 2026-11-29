@@ -113,6 +113,21 @@ function cleanFailure(f: any): Json | null {
   return out;
 }
 
+/** How many Map levels each Board field has (leaves are plain JSON). The Chair lease is memory only and is not kept. */
+const BOARD_SHAPE: Record<string, number> = {
+  newest: 2, claims: 1, notes: 1, members: 2, tasks: 2, chat: 1, listeners: 2, statuses: 2, plans: 2, dispatches: 2,
+  pushes: 2, accepts: 2, unmerged: 2, extraPaths: 2, branchActions: 2, hosts: 2, processes: 2, chatRuns: 2,
+};
+const mapOut = (map: Map<string, unknown>, depth: number): unknown =>
+  [...map].map(([key, value]) => [key, depth > 1 ? mapOut(value as Map<string, unknown>, depth - 1) : value]);
+const mapIn = (rows: unknown, depth: number): Map<string, any> => {
+  if (!Array.isArray(rows)) throw new Error("board snapshot: expected a list of entries");
+  return new Map(rows.map((row) => {
+    if (!Array.isArray(row) || typeof row[0] !== "string") throw new Error("board snapshot: bad entry");
+    return [row[0], depth > 1 ? mapIn(row[1], depth - 1) : row[1]];
+  }));
+};
+
 export class Board {
   newest = new Map<string, Map<string, { n: number; host: string | null; takeovers: number }>>(); // project -> task ref -> newest attempt seen (fencing, takeovers)
   claims = new Map<string, Json>();          // claim_id -> claim (newest state)
@@ -133,6 +148,26 @@ export class Board {
   hosts = new Map<string, Map<string, Json>>(); // project -> host -> what it can run (host_online)
   processes = new Map<string, Map<string, Json>>(); // project -> "<host_id or name>/<process>" -> its runs (the witch monitor)
   chatRuns = new Map<string, Map<string, Json>>(); // project -> chat#<id> -> {agent, state, started_at, ended_at, code}; written by chat_run only
+
+  /** The board as JSON-safe data (a read-model snapshot). Every Map field must be listed in BOARD_SHAPE: a test checks. */
+  snapshot(): Json {
+    const out: Json = {};
+    for (const [key, depth] of Object.entries(BOARD_SHAPE)) out[key] = mapOut((this as any)[key], depth);
+    return out;
+  }
+
+  /** Replace this board's state with a snapshot's. Throws on a malformed one; the caller then replays from events. */
+  restore(data: Json): void {
+    const next: Json = {};
+    for (const [key, depth] of Object.entries(BOARD_SHAPE)) next[key] = mapIn(data[key], depth);
+    for (const key of Object.keys(next)) (this as any)[key] = next[key];
+    this.chair = new Map();
+  }
+
+  /** The Map fields of a board that a snapshot does not carry (only the memory-only Chair lease is allowed to be one). */
+  static unsnapshotted(board: Board): string[] {
+    return Object.keys(board).filter((key) => (board as any)[key] instanceof Map && !(key in BOARD_SHAPE) && key !== "chair");
+  }
 
   /** The key an event carries; else the key of the task it names, as the board knows it; else the derived key. */
   private keyFor(project: string, p: Json, ref?: unknown): string | null {

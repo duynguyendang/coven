@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
-import { decorate } from "../src/app.ts";
+import { decorate, isInternalAddress, sourceOf } from "../src/app.ts";
+import { AuthFailureLimiter } from "../src/ratelimit.ts";
 import { auth, event, getJson, iso, post, postJson, startServer, type TestServer } from "./helpers.ts";
 
 let s: TestServer;
@@ -291,4 +292,120 @@ describe("static dashboard", () => {
       assert.ok(!(await encoded.text()).includes("secret"));
     } finally { await web.close(); }
   });
+});
+
+// ------------------------------------------------------------------ refused sign-ins are capped
+
+test("the limiter allows 20 refusals a minute per source, then says how long to wait, and forgets them", () => {
+  const limiter = new AuthFailureLimiter(20, 60_000);
+  for (let i = 0; i < 20; i++) limiter.fail("1.2.3.4", 1000 + i);
+  assert.equal(limiter.retryAfter("1.2.3.4", 1100), 0, "20 is allowed");
+  limiter.fail("1.2.3.4", 1100);
+  assert.equal(limiter.retryAfter("1.2.3.4", 1200), 60, "the 21st blocks until the first leaves the window");
+  assert.equal(limiter.retryAfter("5.6.7.8", 1200), 0, "another source is not affected");
+  assert.equal(limiter.retryAfter("1.2.3.4", 60_999), 1, "a moment before the oldest failure expires");
+  assert.equal(limiter.retryAfter("1.2.3.4", 61_000), 0, "and free again once it has");
+  assert.equal(new AuthFailureLimiter(0).retryAfter("x"), 0);
+  const off = new AuthFailureLimiter(0);
+  for (let i = 0; i < 100; i++) off.fail("x");
+  assert.equal(off.retryAfter("x"), 0, "a limit of 0 turns it off");
+});
+
+test("the source is the socket's address, or X-Forwarded-For only from a proxy on this machine or network", () => {
+  assert.equal(sourceOf("203.0.113.5", "198.51.100.9"), "203.0.113.5", "a client cannot pick its own address");
+  assert.equal(sourceOf("::ffff:172.18.0.3", "198.51.100.9, 10.0.0.1"), "198.51.100.9", "Caddy in the compose network names the client");
+  assert.equal(sourceOf("127.0.0.1", undefined), "127.0.0.1");
+  assert.equal(sourceOf(undefined, undefined), "unknown");
+  for (const internal of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "::1", "fd00::1", "::ffff:10.0.0.1"]) assert.ok(isInternalAddress(internal), internal);
+  for (const external of ["8.8.8.8", "172.32.0.1", "192.169.0.1", "2001:db8::1", ""]) assert.ok(!isInternalAddress(external), external);
+});
+
+test("over HTTP: more than 20 refused tokens a minute from one address get 429 with Retry-After; others and the dashboard are unaffected", async () => {
+  const web = await startServer({ env: { COVEN_TOKENS: "good" } });
+  try {
+    const as = (ip: string, token: string) => fetch(web.base + "/v1/projects", { headers: { Authorization: `Bearer ${token}`, "X-Forwarded-For": ip } });
+    for (let i = 0; i < 20; i++) assert.equal((await as("203.0.113.9", "wrong")).status, 401);
+    assert.equal((await as("203.0.113.9", "wrong")).status, 401, "the 21st is still answered, and counted");
+    const blocked = await as("203.0.113.9", "wrong");
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.headers.get("retry-after")) >= 1 && Number(blocked.headers.get("retry-after")) <= 60);
+    assert.equal(blocked.headers.get("x-content-type-options"), "nosniff");
+    assert.equal((await as("203.0.113.9", "good")).status, 429, "even a right token waits: the cap is on the source");
+    assert.equal((await as("203.0.113.10", "good")).status, 200, "another address is fine");
+    assert.equal((await fetch(web.base + "/healthz", { headers: { "X-Forwarded-For": "203.0.113.9" } })).status, 200, "health needs no token and is not capped");
+  } finally { await web.close(); }
+});
+
+test("COVEN_AUTH_FAIL_LIMIT sets the cap and 0 turns it off", async () => {
+  const strict = await startServer({ env: { COVEN_TOKENS: "good", COVEN_AUTH_FAIL_LIMIT: "2" } });
+  const off = await startServer({ env: { COVEN_TOKENS: "good", COVEN_AUTH_FAIL_LIMIT: "0" } });
+  try {
+    const statuses = async (base: string, n: number) => { const out = []; for (let i = 0; i < n; i++) out.push((await fetch(base + "/v1/projects", { headers: { Authorization: "Bearer wrong" } })).status); return out; };
+    assert.deepEqual(await statuses(strict.base, 5), [401, 401, 401, 429, 429]);
+    assert.deepEqual(new Set(await statuses(off.base, 30)), new Set([401]));
+  } finally { await strict.close(); await off.close(); }
+});
+
+test("a client-supplied source header is replaced, not believed", async () => {
+  const web = await startServer({ env: { COVEN_TOKENS: "good", COVEN_AUTH_FAIL_LIMIT: "1" } });
+  try {
+    const bad = (spoof: string) => fetch(web.base + "/v1/projects", { headers: { Authorization: "Bearer wrong", "X-Coven-Source": spoof, "CF-Connecting-IP": spoof } });
+    assert.equal((await bad("a")).status, 401);
+    assert.equal((await bad("b")).status, 401);
+    assert.equal((await bad("c")).status, 429, "the same socket, whatever names it claims");
+  } finally { await web.close(); }
+});
+
+test("the proxy config does not gzip the live stream and sets HSTS", async () => {
+  const { readFileSync } = await import("node:fs");
+  const caddy = readFileSync(new URL("../../infra/lightsail/Caddyfile", import.meta.url), "utf8");
+  assert.match(caddy, /@compressible not path \/v1\/stream/);
+  assert.match(caddy, /encode @compressible gzip/);
+  assert.doesNotMatch(caddy, /^\s*encode gzip/m);
+  assert.match(caddy, /Strict-Transport-Security "max-age=\d+"/);
+  assert.match(caddy, /flush_interval -1/);
+});
+
+// ------------------------------------------------------------------ GET /v1/stats
+
+test("/v1/stats: 401 without a token, and with a read token the five gauges", async () => {
+  assert.equal((await getJson(s.base, "/v1/stats", {})).status, 401);
+  const { run, id } = fresh();
+  await send(run, [ev(run, id(1)), ev(run, id(2))]);
+  const stats = await getJson(s.base, "/v1/stats");
+  assert.equal(stats.status, 200);
+  assert.deepEqual(Object.keys(stats.body).sort(), ["events_count", "heap_used_mb", "rss_mb", "runs_count", "sse_clients"]);
+  assert.ok(stats.body.events_count >= 2 && stats.body.runs_count >= 1);
+  assert.equal(stats.body.sse_clients, 0);
+  assert.ok(stats.body.heap_used_mb > 0 && stats.body.rss_mb >= stats.body.heap_used_mb, "memory in MB, from the process");
+});
+
+test("/v1/stats counts live stream clients, takes the read scope only, and is closed to a project-limited token", async () => {
+  const web = await startServer({ env: { COVEN_READ_TOKEN: "reader", COVEN_INGEST_TOKEN: "relay", COVEN_PROJECT_TOKENS: "narrow=only-this" , COVEN_TOKENS: "narrow" } });
+  try {
+    assert.equal((await getJson(web.base, "/v1/stats", auth("relay"))).status, 401, "an ingest token is not a reader");
+    assert.equal((await getJson(web.base, "/v1/stats", auth("narrow"))).status, 403, "a token limited to some projects sees no server-wide numbers");
+    const controller = new AbortController();
+    const stream = await fetch(`${web.base}/v1/stream`, { headers: auth("reader"), signal: controller.signal });
+    assert.equal(stream.status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal((await getJson(web.base, "/v1/stats", auth("reader"))).body.sse_clients, 1);
+    controller.abort();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal((await getJson(web.base, "/v1/stats", auth("reader"))).body.sse_clients, 0, "gone when the browser leaves");
+  } finally { await web.close(); }
+});
+
+test("/v1/stats gives null memory figures where the runtime has no process.memoryUsage (a Worker)", async () => {
+  const { createHandler } = await import("../src/handler.ts");
+  const { MemoryStore } = await import("../src/store.ts");
+  const handle = createHandler({ store: new MemoryStore(), env: { COVEN_TOKENS: "t" } });
+  const real = (globalThis as any).process;
+  (globalThis as any).process = undefined; // as in a Worker, where no `process` global exists
+  try {
+    const response = (await handle(new Request("http://x/v1/stats", { headers: { Authorization: "Bearer t" } })))!;
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.deepEqual([body.heap_used_mb, body.rss_mb, body.events_count], [null, null, 0]);
+  } finally { (globalThis as any).process = real; }
 });

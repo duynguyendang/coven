@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 # Coven Cloud: Node.js, no build step. The relay/CLI are Python and run on developer machines, not here.
-FROM node:22-slim
+# Pinned to the minor version the cloud is tested on (server/package.json engines: Node 22.18+); bump it on purpose.
+FROM node:22.18-slim
 
 ENV NODE_ENV=production \
     PORT=8080

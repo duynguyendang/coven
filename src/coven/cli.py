@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__, config, emit, events
+from . import __version__, config, emit
 
 TYPE_MAP = {
     "run_started": "SessionStart",

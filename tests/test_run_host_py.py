@@ -6,7 +6,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _run(tmp_path, coven_py, args=(), base=("--agents", "elf"), **extra_env):
+def _run(tmp_path, coven_py, args=(), base=("--agents", "elf"), cloud=True, **extra_env):
+    """`cloud=False` runs with no cloud configured at all; otherwise a placeholder cloud and token are set unless given."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "argv.log"
@@ -20,7 +21,9 @@ def _run(tmp_path, coven_py, args=(), base=("--agents", "elf"), **extra_env):
     )
     for f in bin_dir.iterdir():
         f.chmod(0o755)
-    env = {k: v for k, v in os.environ.items() if k != "COVEN_AUTONOMOUS"}
+    env = {k: v for k, v in os.environ.items() if k not in ("COVEN_AUTONOMOUS", "COVEN_CLOUD_URL", "COVEN_TOKEN")}
+    if cloud:
+        env.update(COVEN_CLOUD_URL="https://coven.example.invalid", COVEN_TOKEN="t0k")
     env.update(extra_env)
     env.update(
         PATH=f"{bin_dir}:{env['PATH']}",
@@ -57,19 +60,31 @@ def test_missing_interpreter_is_reported(tmp_path):
     assert "no-such-python-xyz" in r.stderr
 
 
-def test_logs_in_to_the_default_cloud_when_the_saved_login_points_elsewhere(tmp_path):
-    r, lines = _run(tmp_path, "{fake}")
+def test_stops_with_setup_instructions_when_no_cloud_is_configured(tmp_path):
+    r, lines = _run(tmp_path, "{fake}", cloud=False)
+    assert r.returncode == 1
+    assert "COVEN_CLOUD_URL" in r.stderr and "coven login" in r.stderr
+    assert not any("host run" in ln for ln in lines)
+
+
+def test_stops_when_the_url_changes_but_no_token_is_given(tmp_path):
+    r, lines = _run(tmp_path, "{fake}", cloud=False, COVEN_CLOUD_URL="https://coven.example.invalid")
+    assert r.returncode == 1
+    assert "COVEN_TOKEN" in r.stderr
+    assert not any(" login " in f" {ln} " for ln in lines)
+
+
+def test_logs_in_when_the_saved_login_points_elsewhere(tmp_path):
+    r, lines = _run(tmp_path, "{fake}", COVEN_CLOUD_URL="https://coven.example.invalid", COVEN_TOKEN="t0k")
     assert r.returncode == 0, r.stderr
     logins = [ln for ln in lines if " login " in f" {ln} "]
-    assert logins == ["-m coven.cli login --cloud-url https://52-220-6-189.sslip.io --token dev"]
+    assert logins == ["-m coven.cli login --cloud-url https://coven.example.invalid --token t0k"]
     assert any(ln.endswith("relay down") for ln in lines), "the relay restarts on the new cloud"
     assert lines.index(logins[0]) < next(i for i, ln in enumerate(lines) if "host run" in ln)
 
 
-def test_cloud_url_and_token_come_from_the_environment(tmp_path, monkeypatch):
-    monkeypatch.setenv("COVEN_CLOUD_URL", "https://cloud.example")
-    monkeypatch.setenv("COVEN_TOKEN", "t0k")
-    r, lines = _run(tmp_path, "{fake}")
+def test_cloud_url_and_token_come_from_the_environment(tmp_path):
+    r, lines = _run(tmp_path, "{fake}", COVEN_CLOUD_URL="https://cloud.example", COVEN_TOKEN="t0k")
     assert r.returncode == 0, r.stderr
     assert "-m coven.cli login --cloud-url https://cloud.example --token t0k" in lines
 

@@ -139,7 +139,7 @@ growing at 50 MB (`COVEN_CAPTURE_MAX_MB`). Unknown triggers appear in `coven log
 | `coven doctor` | Check config, relay, socket, hooks, capture mode, Kiro's workflows setting, host readiness (`kiro-cli` on PATH, git base branch and remote, `.coven/host.json` id, installed witches; each failing check names its fix) and cloud reachability |
 | `coven host join <name>` | Name this host on the coven board (`member join` still works); publishes its task list |
 | `coven member [join <name>]` | The older name of `coven host join`: print or set this working copy's name |
-| `./run-host.sh [--no-dev] [--keep-branches] [--agents a,b] [...]` | The short way to run a host: names it, starts the machine relay, runs every installed witch, the Dev included (`--no-dev`: all but the Dev). `--root PATH` hosts another repository. Logs in to `COVEN_CLOUD_URL` (token `COVEN_TOKEN`, default `dev`) when it differs from the saved login; with no `COVEN_CLOUD_URL` it keeps a saved login, and only with none at all uses the default test cloud |
+| `./run-host.sh [--no-dev] [--keep-branches] [--agents a,b] [...]` | The short way to run a host: names it, starts the machine relay, runs every installed witch, the Dev included (`--no-dev`: all but the Dev). `--root PATH` hosts another repository. Logs in to `COVEN_CLOUD_URL` (token `COVEN_TOKEN`, required, no default) when it differs from the saved login; with no `COVEN_CLOUD_URL` it keeps a saved login, and with none at all it stops and says to run `coven login` |
 | `coven host run [--slots N] [--agents a,b] [--review-limit N] [--kiro-web OWNER/NAME] [--auto-merge] [--autonomous \| --manual] [--prune-branches \| --keep-branches] [--once]` | Take chat requests, council jobs and ready tasks and run the witch each one needs (`_Agent:_`, default the Dev), up to N at once; with `--kiro-web` (or `COVEN_KIRO_WEB_REPO`) the host also runs build tasks a person sent to Kiro Web from the dashboard (cloud sessions that push the task branch; the host waits up to `COVEN_CLOUD_WAIT` seconds for it on origin, then fetches and checks it) |
 | `coven host prune [--dry-run]` | Delete this host's finished `coven/` branches whose commits are all in the base (here and on origin) and their worktrees; list finished tasks' branches with unmerged work, which a person merges from the board with **Merge and clean** |
 | `coven host prepare [--only <spec>] [--note …]` | The Scribe proposes the witch, paths and verify for tasks that lack them; the host writes them on branch `coven/prepare-all` for you to merge |
@@ -176,7 +176,7 @@ What a host does in another repository is set in `.coven/config.json` (an enviro
 
 | Key | Meaning | Default |
 | :--- | :--- | :--- |
-| `merge_check` (`COVEN_MERGE_CHECK`) | command that must pass on the merged tree before a host merges | `make verify` if the repo has that target; **otherwise none, and the host will not merge** |
+| `merge_check` (`COVEN_MERGE_CHECK`) | command that must pass on the merged tree before a host merges | `make verify` if the repo has that target; **otherwise none, and the host will not merge**. A `merge_check` in a `.coven/config.json` that git tracks is not run: set `COVEN_MERGE_CHECK` on the host |
 | `base_branch` (`COVEN_BASE_BRANCH`) | branch builds start from and merges go to | the checked-out branch |
 | `remote` (`COVEN_REMOTE`) | git remote it fetches from and pushes to | `origin` |
 | `dependency_dirs` | installed-dependency folders linked into worktrees | the untracked ones found: `node_modules`, `.venv`, `venv`, `vendor/bundle`, `<folder>/node_modules` |
@@ -546,10 +546,10 @@ tokenizer name). The dashboard never converts credits into tokens behind your ba
 `COVEN_INGEST_TOKEN` (relay only) and `COVEN_READ_TOKEN` (dashboard only), and
 `COVEN_ADMIN_TOKEN` for people's decisions (Accept and merge, approve a plan, Mark done, Retry,
 push, Kiro Web dispatch): with it set, a read token gets 403 there and the dashboard asks for the
-admin password once (signing in with the admin password works too). With
+admin password once, in a masked dialog, and keeps it only for that browser tab (signing in with the admin password works too). With
 neither set the app uses `dev` and prints a warning at start-up; a persistent
 store (`COVEN_STORE=sqlite` or `dynamo`) refuses to start with the development token. Tokens
-are compared in constant time. `COVEN_TTL_DAYS` (default 30) is how many days the SQLite,
+are compared in constant time. More than `COVEN_AUTH_FAIL_LIMIT` (default 20, `0` = off) refused tokens a minute from one address get `429` with `Retry-After`. `COVEN_TTL_DAYS` (default 30) is how many days the SQLite,
 DynamoDB and Cloudflare Worker stores keep events: unset, empty, non-numeric or negative gives 30, `0`
 keeps them forever, and more than 36500 is capped. On the Worker, set it as a variable. The bearer header is accepted everywhere; the
 `?token=` query parameter is accepted only on `/v1/stream`, because a browser

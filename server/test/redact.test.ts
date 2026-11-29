@@ -47,3 +47,16 @@ test("a surviving secret is detected, a redacted one is not", () => {
   assert.equal(redactionFailed(dirty), true);
   assert.equal(redactionFailed(redactEvent(dirty)), false);
 });
+
+test("newer credential formats are redacted, and prose that mentions Bearer is not", () => {
+  assert.equal(redactText("token github_pat_11ABCDEFG0abcdefghijkl_0123456789abcdefghijklmnopqrstuvwxyz"), "token [REDACTED:github_pat]");
+  assert.equal(redactText("key sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv0123"), "key [REDACTED:anthropic_key]");
+  assert.equal(redactText("AIzaSyA1234567890abcdefghijklmnopqrstuv"), "[REDACTED:google_api_key]");
+  assert.equal(redactText("Authorization: Bearer abcdef0123456789abcdef0123"), "Authorization: [REDACTED:bearer_token]");
+  for (const prose of ["Bearer authentication is required", "the Bearer token is sent in a header", "Bearer abc123", "Bearer ٠١٢٣٤٥٦٧٨٩٠١٢٣٤٥٦٧٨٩٠١٢٣"]) assert.equal(redactText(prose), prose);
+  assert.equal(redactionFailed({ payload: { note: "Bearer abcdef0123456789abcdef0123" } }), true);
+});
+
+test("command is reduced to its program, not dropped", () => {
+  assert.deepEqual(redactEvent({ payload: { command: "curl -H 'x: y' https://example.com" } }).payload, { command: "curl …" });
+});

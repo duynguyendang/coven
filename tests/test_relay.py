@@ -136,3 +136,117 @@ def test_status_reports_a_stopped_relay(root):
     assert info["cloud"] == "not configured"
     assert info["token"] == "missing"
     assert info["events"] == {"total": 0, "unsent": 0, "oldest_unsent": None}
+
+
+# ------------------------------------------------------------- one pooled client, bounded caches
+
+
+class _PooledHttpx:
+    """A stand-in for the httpx module that records every Client and what each one sent."""
+
+    class HTTPError(Exception):
+        pass
+
+    class Limits:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {}
+
+    clients: list = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.kwargs, self.urls, self.closed = kwargs, [], False
+            _PooledHttpx.clients.append(self)
+
+        def post(self, url, **kwargs):
+            self.urls.append(url)
+            return _PooledHttpx.Response()
+
+        def close(self):
+            self.closed = True
+
+    @staticmethod
+    def post(url, **kwargs):  # the module-level call a pump must not use
+        raise AssertionError(f"httpx.post({url}) opens a connection of its own")
+
+
+def test_the_pump_shares_one_client_between_pushes_and_heartbeats(root, monkeypatch):
+    import sys
+    import threading
+
+    _PooledHttpx.clients = []
+    monkeypatch.setitem(sys.modules, "httpx", _PooledHttpx)
+    eventlog.append(events.make_event(project_id="coven", run_id="run_a", type="tool_call"), root)
+    stopping = threading.Event()
+    pushed = threading.Event()
+    original = relay._push
+
+    def push_then_stop(*args, **kwargs):
+        sent = original(*args, **kwargs)
+        if sent:
+            eventlog.append(events.make_event(project_id="coven", run_id="run_a", type="tool_call"), root)  # a second batch
+            if len(_PooledHttpx.clients[0].urls) >= 3:
+                pushed.set()
+                stopping.set()
+        return sent
+
+    monkeypatch.setattr(relay, "_push", push_then_stop)
+    errors = []
+    thread = threading.Thread(target=relay._pump, args=(stopping, lambda: [(root, "http://cloud", "tok")], lambda r, m: errors.append(m)))
+    thread.start()
+    thread.join(timeout=20)
+    assert not thread.is_alive() and not errors, errors
+    (client,) = _PooledHttpx.clients
+    assert client.kwargs["timeout"] == 10.0
+    assert client.kwargs["limits"].kwargs == {"max_keepalive_connections": 10, "max_connections": 20}
+    assert client.closed, "closed when the pump stops"
+    assert any(u.endswith("/v1/events") for u in client.urls) and any(u.endswith("/v1/heartbeat") for u in client.urls)
+    assert len([u for u in client.urls if u.endswith("/v1/events")]) >= 2, "consecutive batches share it"
+
+
+def test_the_relay_caches_never_grow_past_their_cap():
+    relay._TASKS.clear()
+    relay._PROGRESS.clear()
+    for n in range(relay.CACHE_LIMIT * 2 + 5):
+        relay._TASKS[f"run_{n}"] = (str(n), "spec")
+        relay._PROGRESS[("/repo", f"spec_{n}")] = (n,)
+    assert len(relay._TASKS) == relay.CACHE_LIMIT and len(relay._PROGRESS) == relay.CACHE_LIMIT
+    assert "run_0" not in relay._TASKS and f"run_{relay.CACHE_LIMIT * 2 + 4}" in relay._TASKS, "the oldest go first"
+    relay._TASKS["run_keep"] = ("1", "s")
+    for n in range(relay.CACHE_LIMIT - 1):
+        assert relay._TASKS.get("run_keep")  # a read keeps an entry young
+        relay._TASKS[f"more_{n}"] = ("2", "s")
+    assert "run_keep" in relay._TASKS
+    relay._TASKS.clear()
+    relay._PROGRESS.clear()
+
+
+def test_the_relay_caches_survive_many_threads():
+    import threading
+
+    relay._TASKS.clear()
+    failures = []
+
+    def hammer(offset):
+        try:
+            for n in range(2000):
+                key = f"run_{offset}_{n % 1500}"
+                relay._TASKS[key] = (str(n), None)
+                relay._TASKS.get(key)
+                key in relay._TASKS
+        except Exception as exc:  # a race shows up as RuntimeError or KeyError
+            failures.append(exc)
+
+    threads = [threading.Thread(target=hammer, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not failures and len(relay._TASKS) <= relay.CACHE_LIMIT
+    relay._TASKS.clear()

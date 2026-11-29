@@ -180,7 +180,8 @@ def test_a_recipe_started_without_coven_flow_new_is_flagged(repo):
 def test_verify_runs_the_tasks_own_command_and_answers_kiro(repo, capsys):
     made = flow.new(repo, "shop#1", claim=False)
     directory = repo / made["flow_dir"]
-    import io, sys
+    import io
+    import sys
     sys.stdin = io.StringIO(stdin_for(repo, made))
     try:
         assert cli.main(["flow", "run-step", "verify"]) == 0

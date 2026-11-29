@@ -68,7 +68,6 @@ def sweep(view: dict, now, seen: set[str] | None = None) -> list[dict]:
 
     for spec in view.get("specs") or []:
         tasks = spec.get("tasks") or []
-        by_id = {str(t.get("task_id")): t for t in tasks}
         children: dict[str, list[dict]] = {}
         for t in tasks:
             parent = str(t.get("parent") or "")

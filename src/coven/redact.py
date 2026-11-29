@@ -40,9 +40,15 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("aws_secret", re.compile(r"(?i)aws_secret_access_key\s*[:=]\s*[A-Za-z0-9/+=]{40}")),
     ("github_token", re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}")),
     ("slack_token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
+    ("github_pat", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
+    ("anthropic_key", re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")),
     ("openai_key", re.compile(r"sk-[A-Za-z0-9]{20,}")),
+    ("google_api_key", re.compile(r"AIza[0-9A-Za-z_-]{35}")),
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)),
     ("jwt", re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+    # A bearer credential has a token shape: 20 or more token characters, at least one a digit. Prose such as
+    # "Bearer authentication is used" has no digit and is left alone.
+    ("bearer_token", re.compile(r"(?i)\bBearer\s+(?=[A-Za-z0-9._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{20,}")),
 ]
 
 GENERIC_ASSIGNMENT = re.compile(
@@ -75,8 +81,6 @@ def _scrub(value: Any, depth: int = 0) -> Any:
         for key, item in value.items():
             lowered = str(key).lower()
             if lowered in DROP_KEYS:
-                if lowered == "command" and isinstance(item, str):
-                    result[key] = " ".join(item.split()[:1]) + " …"
                 continue
             if lowered == "command" and isinstance(item, str):
                 result[key] = " ".join(item.split()[:1]) + " …"

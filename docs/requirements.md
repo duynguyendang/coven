@@ -290,6 +290,8 @@ Detail and acceptance: `.kiro/specs/autonomous-tasks/requirements.md`. Status sa
 | NFR-REL1 | A hook never blocks or slows the agent beyond its local write; a relay or cloud outage loses no events (local log, retry, backfill). | Built |
 | NFR-REL2 | Claims are leased; a host that stops loses its claims when the lease ends, and a restarted host frees what it was running. | Built |
 | NFR-REL3 | The cloud is a single instance (the Durable Object on Cloudflare); scale-out is not claimed. | Built (stated limit) |
+| NFR-OBS1 | An operator can see memory and store pressure before an out-of-memory restart: `GET /v1/stats` (read scope) reports events and runs held, live stream clients, heap and resident memory (null on Workers). | Built |
+| NFR-REL5 | A restart of the SQLite store replays only the events after its last read-model snapshot (every 1,000 events and on shutdown); expired events leave memory and storage while the server runs; a failing batch write leaves memory as it was. | Built |
 | NFR-REL4 | Board writes are safe to retry: an `Idempotency-Key` replays the first answer for 24 hours (`COVEN_IDEMPOTENCY_TTL`), scoped to the token; the host retries keyed writes after a network failure. | Built |
 | FR-REL-02 | The session detail view (`GET /v1/runs/<run_id>` and `/v1/runs/<run_id>/events`) answers in under 3 s. | Built. Measured by `server/test/handler.test.ts`: a 5,000-event session next to another 5,000-event run in the memory store answered in about 140 ms (detail) and 90 ms (events) on a WSL dev machine. The handler reads only the run's own ordered event ids, with no full scan and no N+1, so no fix was needed |
 

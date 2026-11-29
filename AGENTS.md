@@ -26,7 +26,7 @@ Kiro CLI → .kiro/hooks → Coven relay (Python, on the machine) → Coven Clou
 | :--- | :--- | :--- |
 | `src/coven/` | relay, CLI, host, board client (Python 3.12) | **standard library only** in anything a hook, a flow step or the host imports; `httpx` only in the relay's push and `coven doctor` |
 | `src/coven/agents.py` | the eleven witches: names, roles, kinds, trust | the one Python table of witches |
-| `src/coven/host.py` | the dispatcher | the host, not the model, verifies, path-checks, ticks and commits |
+| `src/coven/host/` | the dispatcher, a package (`coordinator` the `Host` class, `build`, `reviews`, `requests`, `scribe`, `git_ops`, `runner`, `prompts`, `common`; `__init__` re-exports every name) | the host, not the model, verifies, path-checks, ticks and commits; no module over 800 lines; a step it swallows is logged with its task (`coven.host`) |
 | `server/src/` | the cloud: `handler.ts` (API), `store.ts`, `board.ts`, `events.ts` (validation) | Node 22.18+, TypeScript run natively, **no build step**, no runtime dependencies for the memory store |
 | `server/worker/` | the same API on Cloudflare (Worker + Durable Object) | shares `server/src/` |
 | `web/index.html` | the whole dashboard | **one file**, plain script, no framework, no build; colours are Astryx tokens only (`web/vendor/astryx/`) |

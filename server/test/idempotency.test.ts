@@ -117,4 +117,31 @@ describe("Idempotency-Key", () => {
     assert.equal(bodyHash('{"a":1,"b":[2,3]}'), bodyHash('{"b":[2,3],"a":1}'));
     assert.notEqual(bodyHash('{"a":1}'), bodyHash('{"a":2}'));
   });
+
+  test("a replay carries the same security headers as a first answer, and is not cached", async () => {
+    const s = await startServer();
+    try {
+      const send = () => fetch(s.base + "/v1/board/notes", { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": "k-hdr", ...auth() }, body: JSON.stringify(note) });
+      const first = await send();
+      const second = await send();
+      assert.deepEqual([first.headers.get("idempotent-replayed"), second.headers.get("idempotent-replayed")], ["false", "true"]);
+      for (const response of [first, second]) {
+        assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+        assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        assert.match(response.headers.get("content-type") ?? "", /application\/json/);
+      }
+    } finally { await s.close(); }
+  });
+
+  test("the body cap counts bytes: 600,000 three-byte characters is over 1 MiB and skips the replay layer", async () => {
+    const s = await startServer();
+    try {
+      const body = JSON.stringify({ ...note, note: "\u20ac".repeat(600_000) }); // 600,000 characters, 1.8 MB
+      assert.ok(body.length < 1024 * 1024 && Buffer.byteLength(body) > 1024 * 1024);
+      const response = await fetch(s.base + "/v1/board/notes", { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": "k-big", ...auth() }, body });
+      assert.equal(response.status, 413);
+      assert.equal(response.headers.get("idempotent-replayed"), null, "refused before the idempotency table, not stored by it");
+    } finally { await s.close(); }
+  });
 });

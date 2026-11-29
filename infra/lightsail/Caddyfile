@@ -1,6 +1,8 @@
-# HTTPS for Coven Cloud. Live streams (SSE) need no buffering: flush_interval -1.
+# HTTPS for Coven Cloud. Live streams (SSE) need no buffering (flush_interval -1) and no compression: gzip holds back small writes.
 {$COVEN_DOMAIN} {
-	encode gzip
+	@compressible not path /v1/stream
+	encode @compressible gzip
+	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy coven:8080 {
 		flush_interval -1
 	}

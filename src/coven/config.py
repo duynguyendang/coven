@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -103,6 +104,22 @@ def merge_check(root: Path | None = None) -> str | None:
     """The check a host runs on a merged tree: `COVEN_MERGE_CHECK`, else `merge_check` of the repo's config, else None."""
     value = os.environ.get("COVEN_MERGE_CHECK") or repo_setting(root, "merge_check")
     return str(value) if value else None
+
+
+def merge_check_untrusted(root: Path | None = None) -> bool:
+    """True when the merge check comes from a `.coven/config.json` that git tracks and not from `COVEN_MERGE_CHECK`.
+
+    The check is a shell command the host runs. A file a repository commits is written by whoever can push to it, so the host
+    does not run a command from it on its own: the person running the host sets `COVEN_MERGE_CHECK` (or keeps the file untracked)."""
+    if os.environ.get("COVEN_MERGE_CHECK") or not repo_setting(root, "merge_check"):
+        return False
+    base = root or find_root()
+    try:
+        done = subprocess.run(["git", "ls-files", "--error-unmatch", "--", ".coven/config.json"], cwd=base,
+                              capture_output=True, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
 
 
 def remote(root: Path | None = None) -> str:
@@ -240,12 +257,6 @@ def register_root(root: Path) -> None:
         temporary.replace(target)
     except OSError:
         pass
-
-
-def state_dir(root: Path | None = None) -> Path:
-    path = coven_dir(root) / "state"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
 
 
 # --------------------------------------------------------------- private storage

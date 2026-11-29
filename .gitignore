@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 .coven/
 .env
+.env.deploy
 node_modules/
 dist/
 build/

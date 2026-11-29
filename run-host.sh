@@ -18,7 +18,7 @@
 # Environment: COVEN_HOST_NAME (default: this machine's name), COVEN_SLOTS (default 2),
 # COVEN_AUTONOMOUS (default 1 here; 0 turns it off),
 # COVEN_PY (the interpreter, default python3; extra words are passed as its first arguments),
-# COVEN_CLOUD_URL (default: the test cloud on AWS Lightsail) and COVEN_TOKEN (default: dev).
+# COVEN_CLOUD_URL and COVEN_TOKEN (no defaults: with neither a saved login nor COVEN_CLOUD_URL it stops and says to run `coven login`).
 # When the saved login points at another cloud, the host logs in to COVEN_CLOUD_URL and restarts the relay.
 set -euo pipefail
 
@@ -61,12 +61,20 @@ if [ -f "$COVEN_ROOT/server/package.json" ]; then
 fi
 
 # 1. cloud login + project: the login follows COVEN_CLOUD_URL; the project is set once with `coven project link`.
-# COVEN_CLOUD_URL wins; else a login already saved on this machine is kept; only with neither does it use the default test cloud.
+# COVEN_CLOUD_URL wins; else a login already saved on this machine is kept; with neither there is nothing to connect to.
 saved_url="$(coven doctor 2>&1 | sed -n 's/^cloud: //p' | head -n 1)"
-cloud_url="${COVEN_CLOUD_URL:-${saved_url:-https://52-220-6-189.sslip.io}}"
+cloud_url="${COVEN_CLOUD_URL:-$saved_url}"
+if [ -z "$cloud_url" ]; then
+  echo "run-host: no cloud is configured: set COVEN_CLOUD_URL and COVEN_TOKEN, or run 'coven login --cloud-url <url> --token <token>' first" >&2
+  exit 1
+fi
 if [ "${saved_url%/}" != "${cloud_url%/}" ]; then
+  if [ -z "${COVEN_TOKEN:-}" ]; then
+    echo "run-host: COVEN_CLOUD_URL differs from the saved login (${saved_url:-none}) and COVEN_TOKEN is not set: set COVEN_TOKEN, or run 'coven login --cloud-url $cloud_url --token <token>'" >&2
+    exit 1
+  fi
   echo "host: logging in to $cloud_url (was: ${saved_url:-none})"
-  coven login --cloud-url "$cloud_url" --token "${COVEN_TOKEN:-dev}" >/dev/null
+  coven login --cloud-url "$cloud_url" --token "$COVEN_TOKEN" >/dev/null
   coven relay down >/dev/null 2>&1 || true # a per-repo relay keeps the old cloud; the machine relay rereads the login
 fi
 coven doctor 2>&1 | grep -E "^(project|cloud|token|health):" || true

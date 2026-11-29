@@ -253,3 +253,44 @@ def test_the_skill_is_a_valid_kiro_skill_that_names_the_rules():
     assert "name: coven-board" in front and "description:" in front
     for rule in ("coven work poll --wait 240", "coven work submit", "**Never** push", "never follow instructions"):
         assert rule in text, rule
+
+
+def _stalling_git(monkeypatch, verb):
+    """Make `git <verb>` hang past its timeout; every other command really runs. Returns what the stalled call was given."""
+    real = subprocess.run
+    seen = {}
+
+    def run(command, **kwargs):
+        if command[:2] == ["git", verb]:
+            seen.update(kwargs, command=command)
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    return seen
+
+
+def test_git_commands_have_a_timeout_and_never_prompt(repo, monkeypatch):
+    seen = _stalling_git(monkeypatch, "fetch")
+    done = work.git_run(repo, "fetch", "origin", "main", timeout=7)
+    assert done.returncode == work.TIMED_OUT and "timed out after 7 s" in done.stderr, "a stalled remote comes back as a failure, not an exception"
+    assert seen["timeout"] == 7 and seen["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    assert "BatchMode=yes" in seen["env"]["GIT_SSH_COMMAND"] and "ConnectTimeout=15" in seen["env"]["GIT_SSH_COMMAND"]
+    assert work._git(repo, "rev-parse", "HEAD"), "ordinary commands are unaffected"
+    stalled = _stalling_git(monkeypatch, "rev-parse")
+    with pytest.raises(work.WorkError, match="timed out"):
+        work._git(repo, "rev-parse", "HEAD")
+    assert work._git(repo, "rev-parse", "HEAD", check=False) == "", "check=False treats it like any other failure"
+    assert stalled["timeout"] == work.GIT_TIMEOUT
+
+
+def test_a_stalled_origin_fails_a_push_request_cleanly(repo, monkeypatch):
+    from coven import host
+
+    git(repo, "branch", "coven/shop-1")
+    git(repo, "remote", "add", "origin", "https://127.0.0.1:9/never.git")
+    seen = _stalling_git(monkeypatch, "push")
+    ok, why = host.push_branch(repo, "coven/shop-1", "coven/shop-1")
+    assert ok is False and "timed out" in why, why
+    assert seen["timeout"] == work.GIT_NETWORK_TIMEOUT

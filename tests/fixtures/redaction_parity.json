@@ -851,6 +851,167 @@
      }
     }
    }
+  },
+  {
+   "name": "github fine-grained token",
+   "input": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "clone with github_pat_11ABCDEFG0abcdefghijkl_0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ now"
+    }
+   },
+   "expected": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "clone with [REDACTED:github_pat] now"
+    }
+   }
+  },
+  {
+   "name": "anthropic key",
+   "input": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "ANTHROPIC_API_KEY is sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd"
+    }
+   },
+   "expected": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "ANTHROPIC_API_KEY is [REDACTED:anthropic_key]"
+    }
+   }
+  },
+  {
+   "name": "google api key",
+   "input": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "key=AIzaSyA1234567890abcdefghijklmnopqrstuv&x=1"
+    }
+   },
+   "expected": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "key=[REDACTED:google_api_key]&x=1"
+    }
+   }
+  },
+  {
+   "name": "bearer token in a header string",
+   "input": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "Authorization: Bearer abcdef0123456789abcdef0123"
+    }
+   },
+   "expected": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "Authorization: [REDACTED:bearer_token]"
+    }
+   }
+  },
+  {
+   "name": "bearer in prose is kept",
+   "input": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "Bearer authentication is used by the cloud API"
+    }
+   },
+   "expected": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "Bearer authentication is used by the cloud API"
+    }
+   }
+  },
+  {
+   "name": "short bearer value is kept",
+   "input": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "Bearer abc123"
+    }
+   },
+   "expected": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "Bearer abc123"
+    }
+   }
+  },
+  {
+   "name": "bearer token with a jwt is a jwt",
+   "input": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N"
+    }
+   },
+   "expected": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "Bearer [REDACTED:jwt]"
+    }
+   }
   }
  ],
  "texts": [
@@ -873,6 +1034,38 @@
   {
    "input": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
    "expected": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz…[truncated]"
+  },
+  {
+   "input": "clone with github_pat_11ABCDEFG0abcdefghijkl_0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ now",
+   "expected": "clone with [REDACTED:github_pat] now"
+  },
+  {
+   "input": "ANTHROPIC_API_KEY is sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd",
+   "expected": "ANTHROPIC_API_KEY is [REDACTED:anthropic_key]"
+  },
+  {
+   "input": "key=AIzaSyA1234567890abcdefghijklmnopqrstuv&x=1",
+   "expected": "key=[REDACTED:google_api_key]&x=1"
+  },
+  {
+   "input": "Authorization: Bearer abcdef0123456789abcdef0123",
+   "expected": "Authorization: [REDACTED:bearer_token]"
+  },
+  {
+   "input": "Bearer authentication is used by the cloud API",
+   "expected": "Bearer authentication is used by the cloud API"
+  },
+  {
+   "input": "Bearer abc123",
+   "expected": "Bearer abc123"
+  },
+  {
+   "input": "bearer ABCDEFGH1JKLMNOPQRSTUV",
+   "expected": "[REDACTED:bearer_token]"
+  },
+  {
+   "input": "AIza too short",
+   "expected": "AIza too short"
   }
  ],
  "failed": [
@@ -917,6 +1110,76 @@
     }
    },
    "expected": true
+  },
+  {
+   "name": "dirty github_pat",
+   "input": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "github_pat_11ABCDEFG0abcdefghijkl_0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ"
+    }
+   },
+   "expected": true
+  },
+  {
+   "name": "dirty anthropic key",
+   "input": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd"
+    }
+   },
+   "expected": true
+  },
+  {
+   "name": "dirty google key",
+   "input": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "AIzaSyA1234567890abcdefghijklmnopqrstuv"
+    }
+   },
+   "expected": true
+  },
+  {
+   "name": "dirty bearer",
+   "input": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "Authorization: Bearer abcdef0123456789abcdef0123"
+    }
+   },
+   "expected": true
+  },
+  {
+   "name": "bearer prose is clean",
+   "input": {
+    "event_id": "evt_1",
+    "project_id": "p",
+    "run_id": "r",
+    "type": "tool_call",
+    "ts": "2026-11-02T10:00:00.000Z",
+    "payload": {
+     "note": "Bearer authentication is used by the cloud API"
+    }
+   },
+   "expected": false
   }
  ]
 }

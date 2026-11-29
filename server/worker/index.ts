@@ -17,7 +17,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 import { type Env as TokenEnv, usingDevToken } from "../src/auth.ts";
-import { createHandler, type Handler, HTML_CSP, json, SECURITY_HEADERS } from "../src/handler.ts";
+import { createHandler, type Handler, HTML_CSP, json, SECURITY_HEADERS, SOURCE_HEADER } from "../src/handler.ts";
 import { SqlStore } from "../src/sqlstore.ts";
 
 interface Env {
@@ -61,6 +61,7 @@ export class CovenCloud extends DurableObject<Env> {
     // No request is served until the read model is rebuilt from storage.
     ctx.blockConcurrencyWhile(async () => {
       const store = new SqlStore(ctx.storage.sql as any, ttlDays(env.COVEN_TTL_DAYS));
+      // Expiry while the object lives: SqlStore.ingest() prunes when an hour has passed (a Durable Object has no main.ts interval).
       const replayed = await store.hydrate();
       console.log(`coven cloud: rehydrated ${replayed} events`);
       this.handle = createHandler({ store, env: tokenEnv(env), storeName: "durable-object" });
@@ -88,6 +89,8 @@ export default {
       const forward = (original: Request): Promise<Response> => {
         const headers = new Headers(original.headers);
         if (env.CF_VERSION_METADATA?.id) headers.set(VERSION_HEADER, env.CF_VERSION_METADATA.id);
+        // The address Cloudflare saw, for the sign-in limiter in the object; whatever the client put in this header is replaced.
+        headers.set(SOURCE_HEADER, original.headers.get("cf-connecting-ip") ?? "unknown");
         return env.COVEN.get(env.COVEN.idFromName("fleet")).fetch(new Request(original, { headers }));
       };
       const spare = request.clone() as unknown as Request; // a body can be read once: keep a copy for the second try

@@ -1,5 +1,5 @@
 # What a change must pass before it is committed (AGENTS.md: `make verify`), on every push and pull request:
-# the cloud's type check, the cross-file harness, the Python suite (it starts the Node cloud, so Node 22.18 is
+# the Python lint and the cloud's production dependency audit, the cloud's type check, the cross-file harness, the Python suite (it starts the Node cloud, so Node 22.18 is
 # installed for it too) and the Node suite; and the Worker's type check. Nothing here calls a model, deploys or pushes.
 name: ci
 
@@ -34,6 +34,10 @@ jobs:
           git config --global user.name "Coven CI"
       - name: Install
         run: make install
+      - name: Python lint (ruff)
+        run: ruff check src tests  # ruff comes with `make install` (the dev extra in pyproject.toml)
+      - name: Dependency audit (cloud, production)
+        run: cd server && npm audit --omit=dev --audit-level=high
       - name: Cloud type check
         run: cd server && npx tsc --noEmit
       - name: Harness and Python suite

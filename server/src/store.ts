@@ -201,10 +201,10 @@ export class MemoryStore {
     return true;
   }
 
-  private filesByRun = new Map<string, Set<string>>();
+  protected filesByRun = new Map<string, Set<string>>();
 
   /** Latest task progress per project and spec, from `spec_artifact_updated` (counts only). */
-  private specsByProject = new Map<string, Map<string, Json>>();
+  protected specsByProject = new Map<string, Map<string, Json>>();
 
   private applySpec(event: Json): void {
     const payload: Json = event.payload || {};
@@ -338,6 +338,97 @@ export class MemoryStore {
     this.publish({ kind: "heartbeat", run: { ...run } });
   }
 
+  /** Sizes for `GET /v1/stats`: what is held in memory right now. */
+  stats(): { events_count: number; runs_count: number; sse_clients: number } {
+    return { events_count: this.events.size, runs_count: this.runs.size, sse_clients: this.subscribers.size };
+  }
+
+  /** Reset every read-model field to a fresh store's, keeping live subscribers (and a subclass's storage). */
+  protected resetReadModel(): void {
+    const fresh = new MemoryStore() as unknown as Record<string, unknown>;
+    for (const key of Object.keys(fresh)) if (key !== "subscribers") (this as unknown as Record<string, unknown>)[key] = fresh[key];
+  }
+
+  /**
+   * Everything derived from events except `events` itself, as JSON-safe data: what a snapshot keeps so a restart need not
+   * replay every event. Heartbeats and the Chair lease are memory only, as in a full replay, and are not part of it.
+   */
+  protected exportReadModel(): Json {
+    return {
+      runs: [...this.runs.values()], projects: [...this.projects.values()], councils: [...this.councils.values()],
+      order: [...this.order], councilOrder: [...this.councilOrder], flowOrder: [...this.flowOrder],
+      filesByRun: [...this.filesByRun].map(([run, files]) => [run, [...files]]),
+      specsByProject: [...this.specsByProject].map(([project, specs]) => [project, [...specs]]),
+      dismissed: [...this.dismissed], board: this.board.snapshot(),
+    };
+  }
+
+  /** Load what `exportReadModel` made. Throws, with the store reset, if the data is not of that shape. */
+  protected importReadModel(data: Json): void {
+    try {
+      const list = (value: unknown): any[] => { if (!Array.isArray(value)) throw new Error("snapshot: expected a list"); return value; };
+      const byKey = (items: unknown, key: string): Map<string, Json> => new Map(list(items).map((item: Json) => {
+        if (!item || typeof item[key] !== "string") throw new Error(`snapshot: an entry has no ${key}`);
+        return [item[key], item];
+      }));
+      const orders = (items: unknown): Map<string, string[]> => new Map(list(items).map((row) => {
+        if (!Array.isArray(row) || typeof row[0] !== "string" || !Array.isArray(row[1])) throw new Error("snapshot: bad order entry");
+        return [row[0], row[1].map(String)];
+      }));
+      const runs = byKey(data.runs, "run_id");
+      for (const run of runs.values()) run.last_heartbeat_at = null; // heartbeats are not stored: a run reads DISCONNECTED until its next
+      this.runs = runs;
+      this.projects = byKey(data.projects, "project_id");
+      this.councils = byKey(data.councils, "council_id");
+      this.order = orders(data.order);
+      this.councilOrder = orders(data.councilOrder);
+      this.flowOrder = orders(data.flowOrder);
+      this.filesByRun = new Map(list(data.filesByRun).map((row) => [String(row[0]), new Set<string>(list(row[1]).map(String))]));
+      this.specsByProject = new Map(list(data.specsByProject).map((row) => [String(row[0]), new Map<string, Json>(list(row[1]).map((entry) => [String(entry[0]), entry[1]]))]));
+      this.dismissed = new Set(list(data.dismissed).map(String));
+      this.board.restore(data.board);
+    } catch (error) {
+      this.resetReadModel();
+      throw error;
+    }
+  }
+
+  /**
+   * After events were put straight into `events` (not replayed): drop list entries whose event is gone (expired), drop runs that
+   * have none left, and give council events the flags `record` would have set (`counted`, `valid`).
+   */
+  protected reconcileEvents(flags = false): void {
+    for (const index of [this.order, this.councilOrder, this.flowOrder]) {
+      for (const [key, ids] of index) {
+        const kept = ids.filter((id) => this.events.has(id));
+        if (kept.length === 0) index.delete(key);
+        else if (kept.length !== ids.length) index.set(key, kept);
+      }
+    }
+    for (const runId of [...this.runs.keys()]) {
+      if (!this.order.has(runId)) { this.runs.delete(runId); this.filesByRun.delete(runId); }
+    }
+    if (!flags) return;
+    for (const ids of this.councilOrder.values()) {
+      const known = new Set<string>();
+      for (const id of ids) {
+        const event = this.events.get(id)!;
+        Object.assign(event, councilFlags(event, known));
+        known.add(id);
+      }
+    }
+  }
+
+  /** Forget events whose own `ts` is before `cutoff` (an ISO time), and what only they held up. Returns their ids. */
+  pruneEventsBefore(cutoff: string): string[] {
+    const gone: string[] = [];
+    for (const [id, event] of this.events) if (String(event.ts || "") < cutoff) gone.push(id);
+    if (!gone.length) return gone;
+    for (const id of gone) { this.events.delete(id); this.dismissed.delete(id); }
+    this.reconcileEvents();
+    return gone;
+  }
+
   /** Events a purge of `projectId` removes: seeded demo data only, never anything real. */
   protected purgeable(event: Json, projectId: string): boolean {
     return event.source === "seed" && event.project_id === projectId;
@@ -355,9 +446,7 @@ export class MemoryStore {
     const dismissed = new Set(this.dismissed);
     const leases = new Map([...this.board.claims.values()].map((c) => [c.claim_id, c.lease_until]));
     const beats = new Map([...this.runs.values()].map((r) => [r.run_id, r.last_heartbeat_at]));
-    // Reset every read-model field to a fresh store's, keeping live subscribers (and a subclass's storage).
-    const fresh = new MemoryStore() as unknown as Record<string, unknown>;
-    for (const key of Object.keys(fresh)) if (key !== "subscribers") (this as unknown as Record<string, unknown>)[key] = fresh[key];
+    this.resetReadModel();
     for (const event of kept) this.record({ ...event }, false);
     for (const id of dismissed) if (this.events.has(id)) await MemoryStore.prototype.dismiss.call(this, id);
     for (const [id, lease] of leases) {

@@ -27,9 +27,14 @@ const SECRET_PATTERNS: [string, RegExp][] = [
   ["aws_secret", /aws_secret_access_key\s*[:=]\s*[A-Za-z0-9/+=]{40}/i],
   ["github_token", /gh[pousr]_[A-Za-z0-9]{36,}/],
   ["slack_token", /xox[baprs]-[A-Za-z0-9-]{10,}/],
+  ["github_pat", /github_pat_[A-Za-z0-9_]{20,}/],
+  ["anthropic_key", /sk-ant-[A-Za-z0-9_-]{20,}/],
   ["openai_key", /sk-[A-Za-z0-9]{20,}/],
+  ["google_api_key", /AIza[0-9A-Za-z_-]{35}/],
   ["private_key", /-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----/s],
   ["jwt", /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
+  // A bearer credential has a token shape: 20 or more token characters, at least one a digit (prose has none).
+  ["bearer_token", /\bBearer\s+(?=[A-Za-z0-9._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{20,}/i],
 ];
 
 const GLOBAL = (re: RegExp) => new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g");

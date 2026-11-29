@@ -9,7 +9,7 @@ import { extname, join, normalize, sep } from "node:path";
 import { Readable } from "node:stream";
 
 import type { Env } from "./auth.ts";
-import { createHandler, HTML_CSP, json, SECURITY_HEADERS } from "./handler.ts";
+import { createHandler, HTML_CSP, json, SECURITY_HEADERS, SOURCE_HEADER } from "./handler.ts";
 import type { MemoryStore } from "./store.ts";
 
 export {
@@ -63,6 +63,27 @@ async function serveStatic(request: Request, webDir: string | undefined): Promis
   }
 }
 
+/** True for an address a reverse proxy on this machine or network would connect from (loopback, private, link-local). */
+export function isInternalAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  const a = address.replace(/^::ffff:/i, "").toLowerCase();
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(a)) {
+    const [x, y] = a.split(".").map(Number);
+    return x === 127 || x === 10 || (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168) || (x === 169 && y === 254);
+  }
+  return a === "::1" || a.startsWith("fc") || a.startsWith("fd") || a.startsWith("fe80:");
+}
+
+/**
+ * The address a request really came from. A proxy on the same machine or network (Caddy) puts the client in `X-Forwarded-For`;
+ * from anyone else that header is a claim and is ignored, so a client cannot pick its own bucket in the sign-in limiter.
+ */
+export function sourceOf(peer: string | undefined, forwardedFor: string | string[] | undefined): string {
+  const forwarded = (Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor)?.split(",")[0]?.trim();
+  if (isInternalAddress(peer) && forwarded) return forwarded.slice(0, 64);
+  return (peer ?? "unknown").slice(0, 64);
+}
+
 /** Node request → web Request. The body streams, so the handler's size cap still applies. */
 function toRequest(req: IncomingMessage): Request {
   const headers = new Headers();
@@ -70,6 +91,7 @@ function toRequest(req: IncomingMessage): Request {
     if (value === undefined) continue;
     headers.set(name, Array.isArray(value) ? value.join(", ") : value);
   }
+  headers.set(SOURCE_HEADER, sourceOf(req.socket.remoteAddress, req.headers["x-forwarded-for"])); // replaces any the client sent
   const method = req.method ?? "GET";
   const hasBody = method !== "GET" && method !== "HEAD";
   return new Request(new URL(req.url ?? "/", "http://localhost"), {

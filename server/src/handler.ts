@@ -17,6 +17,7 @@ import { authorised, projectScope, type Env, type Scope } from "./auth.ts";
 import { planPathProblem, chatProblems, MAX_HUMAN_CHAT_CHARS, isObject, validateEvent, type Json, CLOUD_ONLY_TYPES, WEB_ONLY_TYPES } from "./events.ts";
 import { IDEMPOTENT_PATHS, DEFAULT_TTL_SECONDS, KEY_PATTERN, bodyHash, idemId, scopeOf, type IdemEntry } from "./idempotency.ts";
 import { presented } from "./auth.ts";
+import { AUTH_FAIL_LIMIT, AuthFailureLimiter } from "./ratelimit.ts";
 import { redactEvent, redactText } from "./redact.ts";
 import { type MemoryStore, now } from "./store.ts";
 
@@ -209,7 +210,13 @@ export interface HandlerOptions {
   store: MemoryStore;
   env?: Env;
   storeName?: string;
+  /** Failed sign-ins per source; tests pass their own. The default allows `COVEN_AUTH_FAIL_LIMIT` (20) a minute; 0 turns it off. */
+  limiter?: AuthFailureLimiter;
 }
+
+/** Where a request came from, as the runtime in front of the handler says (the Node server and the Worker set this header and
+    overwrite any the client sent). Behind Caddy the Node server takes it from `X-Forwarded-For`, not from the socket. */
+export const SOURCE_HEADER = "x-coven-source";
 
 /** Returns `null` for a path that is not part of the API, so the caller can serve the dashboard. */
 export type Handler = (request: Request) => Promise<Response | null>;
@@ -217,6 +224,8 @@ export type Handler = (request: Request) => Promise<Response | null>;
 export function createHandler(options: HandlerOptions): Handler {
   const { store, storeName = "memory" } = options;
   const env: Env = options.env ?? (globalThis as any).process?.env ?? {};
+  const configured = Number(env.COVEN_AUTH_FAIL_LIMIT);
+  const limiter = options.limiter ?? new AuthFailureLimiter(env.COVEN_AUTH_FAIL_LIMIT?.trim() && Number.isFinite(configured) ? configured : AUTH_FAIL_LIMIT);
   const startedAt = now();
   /** An autonomous host's Chair approving a plan (FR-CH9): taken from a relay only when the cloud's operator allows it
       (COVEN_AUTONOMOUS_PLANS=1), only as an approval, only by grey-witch. The board also requires the host that proposed it. */
@@ -670,6 +679,17 @@ export function createHandler(options: HandlerOptions): Handler {
       return json(200, { event_id: seg[2], dismissed: true });
     }
 
+    if (method === "GET" && path === "/v1/stats") {
+      // Pressure gauges for an operator: sizes of what is held, and the process's memory where the runtime has one
+      // (Cloudflare Workers have no `process.memoryUsage`, so those two are null there).
+      need(request, url, "read");
+      if (allowed) throw new HttpError(403, "a token limited to some projects cannot read server statistics");
+      const usage = (globalThis as any).process?.memoryUsage as undefined | (() => { heapUsed: number; rss: number });
+      const memory = typeof usage === "function" ? usage.call((globalThis as any).process) : null;
+      const mb = (bytes: number): number => Math.round((bytes / 1048576) * 10) / 10;
+      return json(200, { ...store.stats(), heap_used_mb: memory ? mb(memory.heapUsed) : null, rss_mb: memory ? mb(memory.rss) : null });
+    }
+
     if (method === "GET" && path === "/v1/stream") {
       need(request, url, "read", true); // the only place the query-string token is accepted
       return eventStream(store, allowed);
@@ -685,12 +705,13 @@ export function createHandler(options: HandlerOptions): Handler {
     need(request, url, "any");
     if (!KEY_PATTERN.test(key)) throw validation("Idempotency-Key", "1 to 128 letters, digits, . _ : -");
     const text = await request.clone().text();
-    if (text.length > MAX_BODY_BYTES) return (await route(request, url))!;
+    if (byteLength(text) > MAX_BODY_BYTES) return (await route(request, url))!; // bytes, not characters: multi-byte text is longer on the wire
     const id = idemId(scopeOf(presented(request.headers.get("authorization"), url, false) ?? ""), key);
     const hash = bodyHash(text);
     const replay = (entry: IdemEntry, replayed: boolean): Response => {
       if (entry.body_hash !== hash) throw new HttpError(422, "this Idempotency-Key was used with a different request");
-      return new Response(entry.response, { status: entry.status, headers: { "content-type": entry.content_type, "idempotent-replayed": String(replayed) } });
+      // A replay carries what a first answer does: the security headers, and no caching of a decision.
+      return new Response(entry.response, { status: entry.status, headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store", "content-type": entry.content_type, "idempotent-replayed": String(replayed) } });
     };
     const known = store.idem.get(id);
     if (known) return replay(known, true);
@@ -707,13 +728,22 @@ export function createHandler(options: HandlerOptions): Handler {
   }
 
   return async (request: Request): Promise<Response | null> => {
+    const source = request.headers.get(SOURCE_HEADER) || "unknown";
     try {
       const url = new URL(request.url);
+      const api = url.pathname === "/v1" || url.pathname.startsWith("/v1/");
+      if (api) {
+        const wait = limiter.retryAfter(source);
+        if (wait > 0) return json(429, { detail: "too many refused sign-ins from this address; wait and try again" }, { "Retry-After": String(wait) });
+      }
       const key = request.headers.get("idempotency-key");
       if (key !== null && request.method === "POST" && IDEMPOTENT_PATHS.has(url.pathname)) return await idempotent(request, url, key);
       return await route(request, url);
     } catch (error) {
-      if (error instanceof HttpError) return json(error.status, { detail: error.detail });
+      if (error instanceof HttpError) {
+        if (error.status === 401 || error.status === 403) limiter.fail(source);
+        return json(error.status, { detail: error.detail });
+      }
       console.error("coven cloud: unhandled error:", error);
       return json(500, { detail: "internal error" });
     }

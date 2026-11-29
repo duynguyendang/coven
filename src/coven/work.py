@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import time
@@ -39,8 +40,37 @@ class WorkError(Exception):
 # ------------------------------------------------------------------------- git
 
 
-def _git(root: Path, *args: str, check: bool = True) -> str:
-    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False)
+GIT_TIMEOUT = 60          # seconds a local git command may take
+GIT_NETWORK_TIMEOUT = 120  # seconds fetch / push / ls-remote may take
+TIMED_OUT = 124            # the returncode of a git command the host stopped (as `timeout(1)`)
+_NETWORK_VERBS = ("fetch", "push", "ls-remote", "pull", "clone")
+
+
+def _git_env(root: Path, args: tuple[str, ...]) -> dict[str, str]:
+    """Never wait for a person: no credential prompt, and ssh fails fast instead of asking or hanging on a dead host."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if args and args[0] in _NETWORK_VERBS:
+        base = os.environ.get("GIT_SSH_COMMAND")
+        if not base:
+            configured = subprocess.run(["git", "config", "--get", "core.sshCommand"], cwd=root, capture_output=True, text=True, check=False, timeout=GIT_TIMEOUT)
+            base = configured.stdout.strip() or "ssh"
+        env["GIT_SSH_COMMAND"] = f"{base} -o BatchMode=yes -o ConnectTimeout=15"
+    return env
+
+
+def git_run(root: Path, *args: str, timeout: int = GIT_TIMEOUT) -> subprocess.CompletedProcess:
+    """Run `git <args>` in `root` with a hard timeout and a non-interactive environment, and always return the result.
+    A command that runs out of time is stopped and comes back as returncode 124 with the reason in stderr, so the caller
+    handles it as any other failure and its worker slot is released."""
+    try:
+        return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False, timeout=timeout, env=_git_env(root, args))
+    except subprocess.TimeoutExpired:
+        reason = f"git {args[0] if args else ''} timed out after {timeout} s"
+        return subprocess.CompletedProcess(["git", *args], TIMED_OUT, "", reason)
+
+
+def _git(root: Path, *args: str, check: bool = True, timeout: int = GIT_TIMEOUT) -> str:
+    done = git_run(root, *args, timeout=timeout)
     if check and done.returncode != 0:
         raise WorkError(f"git {' '.join(args)} failed: {(done.stderr or done.stdout).strip()[:300]}")
     return done.stdout.strip()

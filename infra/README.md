@@ -20,9 +20,25 @@ relay / host / browser --HTTPS--> Caddy :443 --> coven :8080 --> /data/coven.db 
 5. Check `https://$COVEN_DOMAIN/healthz`, then point relays at it with `coven project link
    --cloud-url https://$COVEN_DOMAIN`. To update: `make deploy` (`scripts/deploy-lightsail.sh`, `--dry-run` to preview). It copies the cloud's files, takes a database
    copy, runs step 4 and waits for `/healthz`; the `.env` and the `coven-data` volume are never touched. Host, key and URL come from
-   `COVEN_DEPLOY_HOST`, `COVEN_DEPLOY_KEY` and `COVEN_DEPLOY_URL`.
+   `COVEN_DEPLOY_HOST`, `COVEN_DEPLOY_KEY` and `COVEN_DEPLOY_URL` (the host and URL are required, with no default; put them in the git-ignored `.env.deploy` if you prefer).
 
 Backups are the daily instance snapshots (up to a day of history at risk if the disk is lost).
+Every `make deploy` first writes `/data/backup-last-deploy.db` on the volume (a `VACUUM INTO` copy; the previous one is replaced).
+To go back to it after a bad deploy:
+
+```bash
+cd /opt/coven/infra/lightsail
+sudo docker compose stop coven
+sudo docker compose run --rm --no-deps coven sh -c 'cp /data/coven.db /data/coven.db.bad && cp /data/backup-last-deploy.db /data/coven.db && rm -f /data/coven.db-wal /data/coven.db-shm'
+# put the previous code back (git checkout <commit> in /opt/coven, or `make deploy` from that commit), then:
+sudo docker compose up -d
+```
+
+The copy may number its rows differently from the live file, so the server ignores a read-model snapshot whose cursor no longer names the same
+event: the first start replays every event and writes a new snapshot (a few minutes at 60,000 events).
+Watch memory and size with `curl -H "Authorization: Bearer $COVEN_TOKENS" https://$COVEN_DOMAIN/v1/stats` (events and runs held, live
+stream clients, heap and resident MB) and `sudo docker stats coven`.
+
 For a copy on demand: `sudo docker compose exec coven node -e "new (require('node:sqlite').DatabaseSync)('/data/coven.db').exec(\"VACUUM INTO '/data/backup.db'\")"`.
 
 ---

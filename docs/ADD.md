@@ -44,7 +44,7 @@ specs, `stream-json`, agent files, workflows) — NFR-MNT6.
 | :--- | :--- | :--- | :--- |
 | **CLI and relay** | `src/coven/` (`cli.py`, `emit.py`, `relay.py`, `events.py`, `redact.py`, `eventlog.py`, `runner.py`) | each machine | receive hook payloads and transcripts, normalise, redact, buffer (JSONL), push, heartbeat |
 | **Spec map** | `src/coven/specmap.py` | each machine | parse `tasks.md` (`_Paths:_`, `_Verify:_`, `_Agent:_`, `_AllowEmpty:_`, `_Delegated:_`), readiness, path coverage, the tick |
-| **Host** | `src/coven/host.py`, `agents.py`, `board.py`, `consult.py`, `brief.py`, `taskkey.py` | a machine lent to the team | the dispatcher: slots, claims (task keys, host id), worktrees with dependencies linked, witch runs, consultations, verify, path check, tick, commit, status, reviews and verdicts, auto-merge (opt-in), chat requests, the Chair's triage, council jobs, planning sessions, the Scribe's preparation |
+| **Host** | `src/coven/host/` (a package: `coordinator.py` the `Host` class and its mixins `intake.py` and `branches.py`, `build.py`, `reviews.py`, `requests.py`, `scribe.py`, `git_ops.py`, `runner.py`, `prompts.py`, `pushes.py`, `common.py`; `__init__.py` re-exports every name, so `coven.host.X` is unchanged), `agents.py`, `board.py`, `consult.py`, `brief.py`, `taskkey.py` | a machine lent to the team | the dispatcher: slots, claims (task keys, host id), worktrees with dependencies linked, witch runs, consultations, verify, path check, tick, commit, status, reviews and verdicts, auto-merge (opt-in), chat requests, the Chair's triage, council jobs, planning sessions, the Scribe's preparation |
 | **Council listener** | `src/coven/council.py` | optional, any machine | answers chat messages in a witch's voice when no host takes them |
 | **Flow steps** | `src/coven/flow.py`, `flowsteps.py`, `verify.py` | inside a Kiro workflow | the deterministic steps of a flow: verify, guard, close |
 | **Cloud** | `server/src/` (`handler.ts`, `store.ts`, `board.ts`, `events.ts`, `redact.ts`, `auth.ts`, `idempotency.ts`, `taskkey.ts`) | Node 22 (`main.ts`) or Cloudflare (`server/worker/`) | validate and store events, read models (runs, councils, flows, board, chat, threads), claims, idempotent writes, SSE |
@@ -564,6 +564,7 @@ Bearer token (`Authorization: Bearer …`, constant-time compare); `?token=` onl
 | Method and path | Scope | Purpose |
 | :--- | :--- | :--- |
 | `GET /healthz` | none | liveness, store name |
+| `GET /v1/stats` | read (a project-limited token gets 403) | pressure gauges: `{events_count, runs_count, sse_clients, heap_used_mb, rss_mb}`; the two memory figures are `null` where the runtime has no `process.memoryUsage` (Cloudflare Workers) |
 | `POST /v1/events` | ingest | ingest a batch; per-event rejection; idempotent |
 | `POST /v1/heartbeat` | ingest | run liveness |
 | `GET /v1/projects`, `GET /v1/runs`, `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events` | read | fleet and runs |
@@ -590,12 +591,23 @@ Bearer token (`Authorization: Bearer …`, constant-time compare); `?token=` onl
 
 **The decide scope.** People's decisions (`done`, `accept`, `plan`, `retry`, `push`, `dispatch`) take the admin
 password `COVEN_ADMIN_TOKEN` when it is set; a read token then gets 403 (the dashboard asks for the admin password
-once and keeps it in the browser). The admin password also has the read scope, so it signs in to the dashboard; it is not an ingest token. Without `COVEN_ADMIN_TOKEN` decisions take the read scope, as before. Notes and chat
+once in a masked dialog and keeps it for that tab only, in `sessionStorage`). The admin password also has the read scope, so it signs in to the dashboard; it is not an ingest token. Without `COVEN_ADMIN_TOKEN` decisions take the read scope, as before. Notes and chat
 messages always take the read scope.
 
 **Retention.** `COVEN_TTL_DAYS` sets how many days the SQLite, DynamoDB and Worker (Durable Object) stores keep events.
 Every store reads it through `parseTtlDays` (`server/src/store.ts`): unset, empty, non-numeric or negative gives 30, `0`
 keeps events forever, above 36500 is capped. The Worker passes `env.COVEN_TTL_DAYS` to `SqlStore`, which applies the same clamp.
+`SqlStore` applies it while it runs too, not only at start: the Node server calls `pruneExpired()` every hour, and `ingest` calls it
+when an hour has passed (the Durable Object has no timer), so expired events leave the database and memory (a run left with no events
+is dropped; a run with some keeps its totals).
+
+**Read-model snapshot (`SqlStore`).** Every 1,000 new events, on shutdown and after a full replay, the read model without the events
+themselves (runs, projects, councils, board, event order, dismissals) is stored in the `state` table as `snapshot:v1` (a header with
+the rowid cursor and the length) and `snapshot:v1:<n>` (parts of at most 250,000 characters, since a Durable Object row is limited
+to 2 MB). A start loads the stored events as they are and replays only those after the cursor, in arrival order. A snapshot that is
+missing, truncated, malformed, past the end of the database or of the wrong shape is ignored and every event is replayed in
+`(ts, run_id, seq, event_id)` order, 2,000 rows at a time. Heartbeats and the Chair lease are not in it, as a full replay has neither.
+Purging seeded events or pruning expired ones replaces it. It is an optimisation: no endpoint or event changes.
 
 **Idempotency-Key.** `POST /v1/claims`, `/v1/board/notes`, `/v1/board/done`, `/v1/board/plan`,
 `/v1/board/dispatch`, `/v1/board/push`, `/v1/board/accept`, `/v1/board/retry` and `/v1/chat` accept an `Idempotency-Key` header (1–128 of
@@ -604,7 +616,16 @@ keeps events forever, above 36500 is capped. The Worker passes `env.COVEN_TTL_DA
 (`idempotent-replayed: true`); the same key with another body is 422; a refusal or an error is not
 kept, so it can be retried for real; without the header a write behaves as before. Only the body's
 SHA-256 is kept. The host sends `<attempt_id>.<action>…` and retries a keyed write after a network
-failure; the dashboard sends one random key per click.
+failure; the dashboard sends one random key per click. A replay carries the same security headers and
+`Cache-Control: no-store` as a first answer; the 1 MiB body cap is counted in bytes.
+
+**Refused sign-ins are capped.** Any `/v1/*` request answered 401 or 403 counts against its source address. More than
+`COVEN_AUTH_FAIL_LIMIT` (default 20, `0` turns it off) in a minute and every `/v1/*` request from that address gets `429` with
+`Retry-After` (seconds) until enough of them have aged out; `/healthz` and the dashboard files are never capped. The source is
+the socket's address, or the first `X-Forwarded-For` entry when the socket is a proxy on this machine or network (Caddy); on
+Cloudflare it is `CF-Connecting-IP`. The runtime in front of the handler sets it in `X-Coven-Source` and overwrites any value a
+client sent. The counter is in memory, per Node process or Durable Object. Caddy does not gzip `/v1/stream` and sets
+`Strict-Transport-Security`.
 
 ## 7. Security and trust
 
@@ -629,8 +650,9 @@ A repository is a project (`coven init` or `coven project link`); one machine re
 pushes with its own project and credentials. A host serves exactly one working copy (`host.lock`), so several repos
 mean several host processes. What a host does in a repo is set in `.coven/config.json`, with the environment winning:
 `merge_check` (`COVEN_MERGE_CHECK`; default `make verify` only when the repo's Makefile has that target, otherwise none and
-no merge), `base_branch` (`COVEN_BASE_BRANCH`; default the checked-out branch, which must exist), `remote`
-(`COVEN_REMOTE`; default `origin`) and `dependency_dirs` (default: the untracked `node_modules`, `.venv`, `venv`,
+no merge; a `merge_check` read from a `.coven/config.json` that git tracks is refused unless `COVEN_MERGE_CHECK` is set, because it is a shell
+command any pusher could write), `base_branch` (`COVEN_BASE_BRANCH`; default the checked-out branch, which must exist), `remote`
+(`COVEN_REMOTE`; default `origin`; fetch, push and ls-remote run with a 120 s timeout and without prompts, `work.git_run`) and `dependency_dirs` (default: the untracked `node_modules`, `.venv`, `venv`,
 `vendor/bundle` and `<folder>/node_modules` found in the main checkout; each is linked into worktrees). No event or
 endpoint changes. On a shared cloud, `COVEN_PROJECT_TOKENS` (`token=projA|projB,…`, `*` for all) narrows a token to some
 projects: project-named routes answer 403 elsewhere, run, council, flow and claim ids are checked through their project,

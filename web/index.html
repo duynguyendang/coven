@@ -422,6 +422,9 @@
   .trow.stuck { background: var(--warn-soft); }
   @media (max-width: 640px) { .trow { grid-template-columns: max-content minmax(0, 1fr); padding: 6px 10px; } .trow .who-row { grid-column: 1 / -1; justify-content: start; } }
   /* the selected task: a native modal dialog in the top layer */
+  .admin-dialog { inline-size: min(24rem, calc(100vw - 2rem)); }
+  .admin-dialog input { inline-size: 100%; box-sizing: border-box; margin-block: 8px 12px; }
+  .admin-dialog .admin-actions { display: flex; justify-content: flex-end; gap: 8px; }
   .task-dialog { inline-size: min(40rem, calc(100vw - 2rem)); max-block-size: calc(100dvh - 2rem); padding: 0; color: var(--text); background: var(--panel);
     border: 1px solid var(--line-strong); border-radius: var(--radius-element); box-shadow: var(--shadow-high); overflow: auto; }
   .task-dialog:modal { overscroll-behavior: contain; }
@@ -879,6 +882,19 @@
   <div class="td-body" id="task-dialog-body"></div>
 </dialog>
 
+<!-- The admin password for people's decisions: masked, asked here instead of window.prompt(), kept for this tab only. -->
+<dialog class="task-dialog admin-dialog" id="admin-dialog" aria-labelledby="admin-title" aria-describedby="admin-note">
+  <form id="admin-form" autocomplete="off">
+    <div class="td-head"><h2 id="admin-title">Admin password</h2></div>
+    <div class="td-body">
+      <p id="admin-note">This decision needs the Coven admin password. It is kept only in this tab and is never shown.</p>
+      <label class="sr" for="admin-input">Admin password</label>
+      <input id="admin-input" type="password" autocomplete="off" placeholder="admin password" />
+      <div class="admin-actions"><button type="button" class="act quiet" id="admin-cancel">Cancel</button><button type="submit" class="act">Continue</button></div>
+    </div>
+  </form>
+</dialog>
+
 <dialog class="login" id="login" aria-labelledby="login-title" aria-describedby="login-tagline">
   <form id="login-form">
     <div class="login-brand"><h2 id="login-title"><b>COVEN</b><span>Sign in</span></h2></div>
@@ -915,6 +931,8 @@
 
   const state = {
     token: "",
+    fleetTimer: null,      // the background polls, so a second start() can clear them
+    chatTimer: null,
     runs: [],
     projects: [],          // from /v1/projects?runs=0: spec progress per project
     lastList: "#/",        // the list route you came from, so "back" returns to exactly it
@@ -1068,10 +1086,17 @@
   // A ticking "x s ago" label, refreshed every second without a request.
   const agoTag = (ts) => (ts ? `<time data-ago="${esc(ts)}" datetime="${esc(ts)}">${esc(ago(secondsSince(ts)))}</time>` : "never");
 
+  /** The sign-in password from `#token=` or `?token=`; either way it is removed from the address bar and the history entry. */
   function tokenFromUrl() {
     const hash = location.hash.startsWith("#token=") ? decodeURIComponent(location.hash.slice(7)) : "";
-    if (hash) history.replaceState(null, "", location.pathname + location.search);
-    return hash || new URLSearchParams(location.search).get("token") || localStorage.getItem("coven_token") || "";
+    const params = new URLSearchParams(location.search);
+    const query = params.get("token") || "";
+    if (hash || params.has("token")) {
+      params.delete("token");
+      const rest = params.toString();
+      history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : "") + (hash ? "" : location.hash));
+    }
+    return hash || query || localStorage.getItem("coven_token") || "";
   }
   /** One key per click: a write the browser repeats (a flaky network) is replayed by the cloud, not done twice. */
   /** A UI icon from the sprite at the top of <body>; decorative, so the button's text names it. */
@@ -1091,18 +1116,47 @@
   const writeKey = () => (globalThis.crypto && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `w-${Date.now()}-${Math.random().toString(16).slice(2)}`);
   /** People's decisions: with an admin password set on the cloud, only it may make them (NFR-SEC7). */
   const DECISIONS = /^\/v1\/board\/(done|retry|dispatch|push|plan|accept)$/;
+  /** The admin password lives in sessionStorage: it ends with the tab. (An older build kept it in localStorage: drop that copy.) */
+  const adminStore = {
+    get: () => { try { return sessionStorage.getItem("coven_admin"); } catch { return null; } },
+    set: (value) => { try { sessionStorage.setItem("coven_admin", value); } catch { /* keep going: the next decision asks again */ } },
+    clear: () => { try { sessionStorage.removeItem("coven_admin"); } catch { /* nothing to clear */ } },
+  };
+  try { localStorage.removeItem("coven_admin"); } catch { /* private mode */ }
+  /** Ask for the admin password in a masked dialog; resolves to "" when cancelled. Decisions made together share one question. */
+  let adminAsk = null;
+  function askAdmin() {
+    if (adminAsk) return adminAsk;
+    adminAsk = new Promise((resolve) => {
+      const dialog = $("admin-dialog");
+      const input = $("admin-input");
+      input.value = "";
+      dialog.returnValue = "";
+      const finished = () => {
+        dialog.removeEventListener("close", finished);
+        const given = dialog.returnValue === "ok" ? input.value.trim() : "";
+        input.value = "";
+        adminAsk = null;
+        resolve(given);
+      };
+      dialog.addEventListener("close", finished);
+      dialog.showModal();
+      input.focus();
+    });
+    return adminAsk;
+  }
   async function api(path, options = {}, asked = false) {
     const keyed = options.method === "POST" ? { "Idempotency-Key": writeKey() } : {};
     const decision = options.method === "POST" && DECISIONS.test(path);
-    const admin = decision ? localStorage.getItem("coven_admin") : null;
+    const admin = decision ? adminStore.get() : null;
     const response = await fetch(path, { ...options, headers: { Authorization: `Bearer ${admin || state.token}`, "Content-Type": "application/json", ...keyed, ...(options.headers || {}) } });
     if (response.status === 403 && decision && !asked) {
-      // Signed in, but this cloud keeps decisions for its admin password: ask once, keep it in this browser, try again.
-      const given = window.prompt("This decision needs the Coven admin password:");
-      if (given && given.trim()) { localStorage.setItem("coven_admin", given.trim()); return api(path, options, true); }
+      // Signed in, but this cloud keeps decisions for its admin password: ask once, keep it for this tab, try again.
+      const given = await askAdmin();
+      if (given) { adminStore.set(given); return api(path, options, true); }
       throw new Error("needs the admin password");
     }
-    if (response.status === 403 && decision) { localStorage.removeItem("coven_admin"); throw new Error("the admin password was not accepted"); }
+    if (response.status === 403 && decision) { adminStore.clear(); throw new Error("the admin password was not accepted"); }
     if (response.status === 401) {
       $("login-error").hidden = !state.token;
       $("login").classList.remove("busy");
@@ -3434,7 +3488,23 @@
   /* -------------------------------------------------------------------- boot */
   // Only a local development server takes the well-known `dev` token; a deployed one never does.
   $("dev-hint").hidden = !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  /** (Re)start the two background polls. Called again after a re-login, so the old ones are cleared first. */
+  function armTimers() {
+    clearInterval(state.fleetTimer);
+    clearInterval(state.chatTimer);
+    state.fleetTimer = setInterval(() => { if (!document.hidden) loadFleet(); }, 10000);
+    // A question waits for the council about a minute: look again every few seconds even if the stream is quiet.
+    state.chatTimer = setInterval(async () => {
+      if (document.hidden || state.route.view !== "chat" || !state.chat || !state.chat.waiting.length) return;
+      const seen = JSON.stringify([state.chat.messages.length, state.chat.waiting, (state.chat.hosts || []).map((h) => h.online)]);
+      await loadChat();
+      // Draw again only when something changed: a redraw would also wipe a validation message the person is reading.
+      if (state.chat && JSON.stringify([state.chat.messages.length, state.chat.waiting, (state.chat.hosts || []).map((h) => h.online)]) !== seen) render({ keepScroll: true });
+    }, 5000);
+  }
   async function start() {
+    clearInterval(state.fleetTimer);
+    clearInterval(state.chatTimer);
     state.token = state.token || tokenFromUrl();
     if (!state.token) { showLogin(); return; }
     localStorage.setItem("coven_token", state.token);
@@ -3444,15 +3514,7 @@
     await loadFleet();
     await onRoute();
     connectStream();
-    setInterval(() => { if (!document.hidden) loadFleet(); }, 10000);
-    // A question waits for the council about a minute: look again every few seconds even if the stream is quiet.
-    setInterval(async () => {
-      if (document.hidden || state.route.view !== "chat" || !state.chat || !state.chat.waiting.length) return;
-      const seen = JSON.stringify([state.chat.messages.length, state.chat.waiting, (state.chat.hosts || []).map((h) => h.online)]);
-      await loadChat();
-      // Draw again only when something changed: a redraw would also wipe a validation message the person is reading.
-      if (state.chat && JSON.stringify([state.chat.messages.length, state.chat.waiting, (state.chat.hosts || []).map((h) => h.online)]) !== seen) render({ keepScroll: true });
-    }, 5000);
+    armTimers(); // after the awaits above, so two overlapping start() calls still leave one set
   }
 
   // Age labels tick every second, without a request.
@@ -3470,6 +3532,8 @@
     $("login").classList.add("busy");
     start();
   });
+  $("admin-form").addEventListener("submit", (ev) => { ev.preventDefault(); $("admin-dialog").close("ok"); });
+  $("admin-cancel").addEventListener("click", () => $("admin-dialog").close("cancel"));
   $("token-input").addEventListener("input", () => $("login").classList.remove("wrong")); // trying again: it comes back
   $("drawer-close").addEventListener("click", closeDrawer);
   $("drawer").addEventListener("close", () => $("drawer").classList.remove("open"));
