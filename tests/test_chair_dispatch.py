@@ -1,6 +1,8 @@
 """The Chair turns findings into the right witch's job, within a budget (autonomous-tasks R3.3, R3.5, R5.3, R5.4). No model, no network."""
 from coven import chair
 
+from tests.test_host import repo  # noqa: F401 - fixture
+
 NOW = "2026-01-01T12:00:00Z"
 
 
@@ -383,3 +385,18 @@ def test_a_request_for_more_paths_goes_to_a_person_not_the_scribe():
     fx = Live()
     fx.d.act(board({"task_id": "1", "doer_state": "needs_clarification", "doer_question": "paths: README.md — a row", "doer_want_paths": ["README.md"]}), NOW)
     assert fx.jobs == [] and any("Allow these paths" in text for _, text in fx.asked)
+
+
+def test_a_scribe_job_that_is_not_about_annotations_is_answered_not_failed(repo, monkeypatch):
+    """'Check task readiness before onboarding' went down the prepare path four times and failed each time."""
+    from coven import host
+    from tests.test_host import FakeCloud
+    cloud = FakeCloud().install(monkeypatch)
+    prompts = []
+    runner = lambda cwd, agent, prompt, env, timeout: prompts.append(prompt) or ("1. The tasks are ready except task 2: it has no verify.", None)  # noqa: E731
+    job = {"task_id": "rc0ffdbacff-2", "title": "Check task readiness before onboarding", "agent": "scribe", "detail": "Say which tasks are ready."}
+    done = host.execute_job(repo, job, "scribe", runner)
+    assert done["action"] == "answered", done
+    assert len(prompts) == 2, "the prepare run proposed nothing usable; the second run answers the job"
+    assert "Check task readiness" in prompts[1]
+    assert [st for st in cloud.statuses if st[1] == "failed"] == []

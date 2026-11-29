@@ -163,7 +163,8 @@ took, and when that number now holds another title (the file was renumbered) it 
 the branch: it holds the task for a person with the reason, once. A review job that failed (a cut-off run: Kiro down, a usage limit) is
 waited for up to an hour while the Chair queues it again; after that the task is held, and the hold lifts by itself
 when the reviews run again and each gives a verdict (the same for a review that gave none). Chair job ids are random, so a reset round never
-reuses an old job's id:
+reuses an old job's id. The Chair decides in the main checkout, where the branch is not checked out, so her prompt
+carries the branch's diff (stat and diff, redacted and cut, as for the Elder Witch's review):
 
 **Final sign-off on an autonomous host (FR-ST2, with the operator's consent).** When the cloud sets
 `COVEN_AUTONOMOUS_SIGNOFF=1` (or leaves it unset with `COVEN_AUTONOMOUS_PLANS=1`), an autonomous host closes, as
@@ -318,6 +319,9 @@ The host lists ready leaf tasks lacking `_Agent:_`, `_Paths:_` or `_Verify:_` (â
 Scribe (think) for `{"tasks": {"<spec>#<id>": {agent, paths, verify, why}}}`, validates every
 value, and writes only missing lines onto `coven/prepare-all` (or `coven/prepare-<spec>`) as a
 local commit with `review-wanted`. People merge; hosts then route by the new lines.
+A council job for the Scribe goes this way too, unless it passes on a witch's question; when her answer holds no
+proposal (the job asked about readiness or onboarding, not annotations), the host runs it as an ordinary job and she
+answers it, instead of failing it.
 
 On an autonomous host the lines go on two branches. `_Agent:_` and `_Paths:_` go on `coven/prepare-<x>`,
 which the host merges itself with `merge_into_base`, the same merge as auto-merge: `--no-ff` in a throw-away

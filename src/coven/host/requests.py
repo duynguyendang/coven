@@ -55,9 +55,15 @@ def open_requests(chat: dict, now=None) -> list[dict]:
     return out
 
 
+# what prepare() raises when her answer holds no proposal: the job was about something else
+NOTHING_USABLE = ("the Scribe proposed nothing usable", "the Scribe did not reply with proposals")
+
+
 def _scribe_answers(root: Path, reply: str | None, ref: str, agent: str, guidance: str | None, only: str | None, runner: Runner,
-                    job: str | None = None, autonomous: bool = False) -> dict:
-    """A request or a job for the Scribe: prepare the tasks, answer with the proposal."""
+                    job: str | None = None, autonomous: bool = False, fallback: bool = False) -> dict | None:
+    """A request or a job for the Scribe: prepare the tasks, answer with the proposal. With `fallback`, None when she proposed
+    nothing usable: the job was not about annotations, and the caller runs it as an ordinary job instead of failing it."""
+    handed_back = False  # on the fallback the caller still runs the job: its claim stays
     try:
         result = prepare(root, runner, guidance=guidance, only=only, autonomous=autonomous)
         steps = prepare_steps(result)
@@ -69,6 +75,9 @@ def _scribe_answers(root: Path, reply: str | None, ref: str, agent: str, guidanc
         return {"action": "answered", "task": ref, "agent": agent, "prepared": result}
     except Exception as exc:  # noqa: BLE001
         reason = str(exc)[:300] if isinstance(exc, (HostError, work.WorkError)) else f"{type(exc).__name__}: {exc}"[:300]
+        if fallback and isinstance(exc, HostError) and reason in NOTHING_USABLE:
+            handed_back = True
+            return None
         if reply:
             try:
                 board.answer(root, reply, f"{agents.label(agent)} could not do it: {council.plain_error(reason)}"[:400], role=agent, kind="error")
@@ -78,7 +87,8 @@ def _scribe_answers(root: Path, reply: str | None, ref: str, agent: str, guidanc
             _status(root, job, "failed", agent, reason)
         return {"action": "failed", "task": ref, "agent": agent, "error": reason}
     finally:
-        work._release_quietly(root, job or ref, "answered")
+        if not handed_back:
+            work._release_quietly(root, job or ref, "answered")
 
 
 def _chat_run(root: Path, ref: str, agent: str, state: str, code: str | None = None, note: str | None = None) -> None:
@@ -421,7 +431,10 @@ def execute_job(root: Path, task: dict, agent: str, runner: Runner = run_agent, 
     # she answers like any job; her answer goes back to the Dev's task (the Chair notes it there and queues it again).
     if agent == SCRIBE and not str(task.get("detail") or "").startswith(chair.ANSWER_JOB):
         guidance = " ".join(x for x in (task.get("title"), task.get("detail"), (source or {}).get("message")) if x)
-        return _scribe_answers(root, reply, ref, agent, guidance, None, runner, job=ref, autonomous=autonomous)
+        prepared = _scribe_answers(root, reply, ref, agent, guidance, None, runner, job=ref, autonomous=autonomous, fallback=True)
+        if prepared is not None:
+            return prepared
+        # nothing to annotate came of it (a question about readiness, onboarding, a plan): she answers it like any job
     path = None
     try:
         if task.get("plan") and agent == PLANNER:

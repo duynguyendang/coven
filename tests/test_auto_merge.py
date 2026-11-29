@@ -280,3 +280,13 @@ def test_a_review_closed_on_the_board_counts_as_finished_not_as_still_working(re
     monkeypatch.setattr(host, "merge_qualified", lambda *a, **k: unheld.append(a[1]) or {"action": "merged"})
     settle(repo, host.load(repo)["shop#1"], board_with(record, ["pass", "pass", "pass"]), Runner({"grey-witch": MERGE}))
     assert unheld == ["shop#1"], "a person retried the silent review and it gave a verdict: the hold lifts"
+
+
+def test_the_chair_sees_the_branch_diff_she_decides_on(repo, monkeypatch):  # noqa: F811
+    cloud = FakeCloud().install(monkeypatch)
+    monkeypatch.setattr(host, "merge_qualified", lambda *a, **k: {"action": "merged"})
+    record = submitted(repo, cloud)
+    seen = []
+    settle(repo, record, board_with(record, ["pass", "pass", "pass"]),
+           Runner({"grey-witch": lambda cwd, prompt: seen.append(prompt) or ("ok\nDECISION: merge", None)}))
+    assert seen and "src/cart/total.py" in seen[0] and "```diff" in seen[0], "the branch is not checked out where she runs"

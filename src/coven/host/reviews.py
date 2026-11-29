@@ -11,7 +11,7 @@ from typing import Callable
 from .. import agents, board, config, taskkey, work
 from .common import CHAIR, COUNCIL_SPEC, MAX_REVIEW_ROUNDS, REVIEWERS, RUN_TIMEOUT, Runner, VERDICT, _forget, _note, _slug, _swallowed, _update, load, short_text
 from .git_ops import drop_branch, merge_check, merge_into_base, remove_worktree
-from .prompts import chair_prompt
+from .prompts import chair_prompt, review_diff
 from .runner import _env, forget_sessions
 
 
@@ -211,7 +211,7 @@ def settle_reviews(root: Path, ref: str, record: dict, view: dict, chat: dict, n
         return _hold(root, ref, record, f"every reviewer passed, but no {agents.label(CHAIR)} runs on this host to decide the merge")
     files = sorted(f for f in work._git(root, "diff", "--name-only", f"{record['base']}...{record['branch']}", check=False).splitlines() if f)
     host = board.member(root)
-    text, error = runner(root, CHAIR, chair_prompt(ref, record, files, reviews), _env(root, host, CHAIR, ref), RUN_TIMEOUT)
+    text, error = runner(root, CHAIR, chair_prompt(ref, record, files, reviews, review_diff(root, record["branch"])), _env(root, host, CHAIR, ref), RUN_TIMEOUT)
     found = list(DECISION.finditer(text or ""))
     decision, why = (found[-1].group(1).lower(), " ".join(found[-1].group(2).split())[:200]) if found else (None, "")
     if decision != "merge":

@@ -44,7 +44,7 @@ def parse_prepare(text: str, tasks: list[dict]) -> dict[str, dict]:
     except ValueError:
         data = None
     if not isinstance(data, dict) or not isinstance(data.get("tasks"), dict):
-        raise HostError("the Scribe did not reply with proposals")
+        raise HostError("the Scribe did not reply with proposals")  # requests.NOTHING_USABLE
     wanted = {t["ref"]: t for t in tasks}
     out: dict[str, dict] = {}
     for ref, item in data["tasks"].items():
@@ -176,7 +176,7 @@ def prepare(root: Path, runner: Runner = run_agent, guidance: str | None = None,
         raise HostError(error or "the run gave no answer")
     proposals = parse_prepare(council.SELF_NAME.sub("", text, count=1), tasks)
     if not proposals:
-        raise HostError("the Scribe proposed nothing usable")
+        raise HostError("the Scribe proposed nothing usable")  # requests.NOTHING_USABLE
     if not autonomous:
         one = _write_prepare(root, only or "all", base, proposals, ("paths", "verify", "agent"), host, "witch, paths, verify")
         if not one["written"]:

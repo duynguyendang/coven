@@ -260,6 +260,7 @@ from .reviews import (
 )
 from .requests import (
     MAX_PLAN_ROUNDS,
+    NOTHING_USABLE,
     SEVERITY,
     blocking,
     design_check,
