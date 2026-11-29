@@ -14,6 +14,7 @@ Kiro CLI → .kiro/hooks → Coven relay (Python, on the machine) → Coven Clou
 
 - **Hosts** run **witches** (`.kiro/agents/*.json`); a task names its witch with `_Agent:_`.
 - People talk to the **council** in the chat; the **Chair** (Grey Witch) dispatches work.
+- Connecting a new repository: `docs/ONBOARDING.md` (the checklist).
 - Design of record: `docs/ADD.md` (architecture, scenarios, decisions; §6 is the **normative**
   contract: every event type and endpoint) and `docs/requirements.md` (what Coven must do, with
   ids and status). The docs/internal folder holds detailed working drafts; it is git-ignored, may be

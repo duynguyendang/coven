@@ -158,6 +158,8 @@ growing at 50 MB (`COVEN_CAPTURE_MAX_MB`). Unknown triggers appear in `coven log
 
 ## Using Coven on another repository
 
+A step-by-step checklist, with a first task and a no-credit rehearsal, is in `docs/ONBOARDING.md`.
+
 ```bash
 coven login --cloud-url <url> --token <token>   # once per machine
 coven relay up --machine                        # once per machine; serves every repo below
@@ -576,6 +578,7 @@ server/test/                 node:test suites, including the jsdom dashboard tes
 web/                         single-file dashboard (fleet, run room, council replay, board, council chat)
 run-host.sh                  run this machine as a host (witches take tasks and chat requests)
 AGENTS.md                    how to work on this repo (coding agents and people); rules the harness checks
+docs/ONBOARDING.md           a new repository, step by step
 docs/ADD.md                  architecture design (the contract is §6)
 docs/requirements.md         what Coven must do (FR-*, NFR-*)
 docs/DESIGN.md               the dashboard's visual system (DESIGN.md format)
