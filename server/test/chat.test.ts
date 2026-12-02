@@ -62,6 +62,26 @@ describe("dispatch: a person tells a witch to do something", () => {
   });
 });
 
+describe("chat waiting", () => {
+  test("a working reply keeps the message waiting; an answer or error closes it", async () => {
+    const s = await startServer();
+    try {
+      const a = await say(s.base, { kind: "do", message: "plan the improvements", to: "sa" });
+      const b = await say(s.base, { kind: "do", message: "plan the second thing", to: "sa" });
+      const r1 = await relay(s.base, [answer(a.body.message_id, "on it", { kind: "working", persona: "elder-witch" }),
+        answer(b.body.message_id, "on it", { kind: "working", persona: "elder-witch" })]);
+      assert.deepEqual(r1.body.rejected, []);
+      let chat = (await getJson(s.base, "/v1/chat?project_id=shop")).body;
+      assert.deepEqual(chat.waiting, [a.body.message_id, b.body.message_id]);
+      const r2 = await relay(s.base, [answer(a.body.message_id, "done", { persona: "elder-witch" }),
+        answer(b.body.message_id, "failed", { kind: "error", persona: "elder-witch" })]);
+      assert.deepEqual(r2.body.rejected, []);
+      chat = (await getJson(s.base, "/v1/chat?project_id=shop")).body;
+      assert.deepEqual(chat.waiting, []);
+    } finally { await s.close(); }
+  });
+});
+
 describe("council chat", () => {
   test("a person asks, gives an idea or a suggestion, and rejects a task; the council's answer clears the wait", async () => {
     const s = await startServer();

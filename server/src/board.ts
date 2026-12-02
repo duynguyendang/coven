@@ -773,7 +773,7 @@ export class Board {
     let start = 0;
     if (afterNew) for (let i = all.length - 1; i >= 0; i--) if (all[i].role === "human" && all[i].kind === "new") { start = i; break; }
     const messages = all.slice(start);
-    const answered = new Set(messages.filter((m) => m.role === "council" && m.reply_to).map((m) => m.reply_to));
+    const answered = new Set(messages.filter((m) => m.role === "council" && m.reply_to && (m.kind === "answer" || m.kind === "error")).map((m) => m.reply_to));
     const cutoff = new Date(Date.parse(at) - LISTENER_ONLINE_SECONDS * 1000).toISOString();
     const listeners = [...(this.listeners.get(projectId)?.values() ?? [])]
       .map((l): Json => ({ ...l, online: (l.last_seen || "") >= cutoff }))
