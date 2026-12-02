@@ -368,6 +368,10 @@ hosts. The cloud computes the roll-up (`3 of 5 done, 1 failed`). The cloud never
   closed task's, an idle open task's (`open`), one no task owns (a Scribe prep branch, a task that left the board); each
   row has **Merge and clean** and **Discard** by the branch's name (`POST /v1/board/branch`). Branches only origin still has
   (their host deleted its copy, or is gone) are deleted there once their tip is in the base.
+- **Stale Accept, merge by hand.** An Accept the host has not merged within 15 minutes, or whose host is offline, shows on the
+  dashboard as *Needs you · Accept is stale* (or *Host offline*) with **Merge by hand**: `POST /v1/board/branch` with
+  `action: merge` for the accept's branch. The entry shows *Merge queued* once the cloud takes it, or *Refused: <reason>*
+  (the cloud's 409, or the host's failed `branch_action_done`) in place, without a reload. A fresh Accept has no button.
 - **The host log.** `coven host run` prints each line and appends it to `.coven/host.log` (started again past 5 MB, the old
   one kept as `host.log.1`), so the file is current however the host was started; witches and people read it.
 - **Spec snapshots.** A host publishes a spec's `spec_artifact_updated` snapshot only when it changed since the last one

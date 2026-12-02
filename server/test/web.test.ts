@@ -2962,4 +2962,23 @@ describe("stale Accept", () => {
     assert.equal(need(mk("merging", 90, true)), null);
     assert.equal(need({ ...mk("merged", 90, false), merged: { commit: "abc" } }), null);
   });
+
+  test("Merge by hand shows only on the stale entry, never on a fresh Accept", () => {
+    const html = (t: Json, acts: Json[] = []) => {
+      const n = need(t);
+      return n ? (api().staleMerge({ ...t, needs: n }, new Map(acts.map((a) => [a.branch, a]))) as string) : "";
+    };
+    assert.equal(html(mk("requested", 2, true)), "", "a fresh Accept has no entry and no button");
+    assert.equal(html(mk("merging", 3, true)), "");
+    const stale = html(mk("requested", 40, true));
+    assert.match(stale, /data-branch-act="merge" data-branch="coven\/s-1"/);
+    assert.match(stale, /Merge by hand/);
+    assert.match(html(mk("requested", 1, false)), /Merge by hand/, "an offline host is stale too");
+    const queued = html(mk("requested", 40, true), [{ branch: "coven/s-1", action: "merge", state: "requested" }]);
+    assert.match(queued, /Merge queued/);
+    assert.doesNotMatch(queued, /<button/);
+    const refused = html(mk("requested", 40, true), [{ branch: "coven/s-1", action: "merge", state: "failed", detail: "merge check failed" }]);
+    assert.match(refused, /Refused: merge check failed/);
+    assert.match(refused, /Merge by hand/, "it can be asked again");
+  });
 });
