@@ -400,3 +400,28 @@ def test_a_scribe_job_that_is_not_about_annotations_is_answered_not_failed(repo,
     assert len(prompts) == 2, "the prepare run proposed nothing usable; the second run answers the job"
     assert "Check task readiness" in prompts[1]
     assert [st for st in cloud.statuses if st[1] == "failed"] == []
+
+
+def test_mark_depends_on_the_key_only():
+    assert chair.mark("failed|s#1|x") == chair.mark("failed|s#1|x")
+    assert len(chair.mark("a")) == 12 and chair.mark("a") != chair.mark("b")
+    assert chair.marks(f"hello [chair:{chair.mark('a')}]") == [chair.mark("a")]
+    assert chair.marks("none") == []
+
+
+def test_every_ask_review_and_note_ends_with_its_finding_mark():
+    fx = Fx()
+    view = board({"task_id": "4", "doer_state": "failed", "doer_failure": {"cause": "no_change"}},
+                 {"task_id": "5"}, {"task_id": "5.1", "parent": "s#5", "status": "completed"})
+    fx.d.act(view, NOW)
+    (ref, text), = fx.asked
+    assert ref == "s#4" and len(text) <= 400 and text.endswith("]")
+    assert chair.marks(text) == [chair.mark(next(k for k in fx.d.seen if k.startswith("failed|s#4")))]
+    assert fx.reviewed == ["s#5"]
+
+
+def test_mark_stays_inside_the_cap_and_changes_with_the_fact():
+    long = chair.stamp("x" * 900, "k1")
+    assert len(long) == 400 and chair.marks(long) == [chair.mark("k1")]
+    assert chair.stamp("x", "k1") != chair.stamp("x", "k2")
+    assert chair.stamp("x", None) == "x"
