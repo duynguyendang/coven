@@ -139,6 +139,16 @@ def current_chat(messages: list[dict]) -> list[dict]:
     return messages[cut + 1:]
 
 
+def thread_ref(chat: dict) -> str:
+    """The key of the current thread: "thread#<id of the last New-chat marker>", else "thread#main".
+    A New chat starts a new thread. The prefix differs from the per-message "chat#" refs."""
+    marker = None
+    for m in chat.get("messages") or []:
+        if m.get("role") == "human" and m.get("kind") == "new":
+            marker = m.get("message_id")
+    return f"thread#{marker or 'main'}"
+
+
 GUIDE = {
     "ask": "The person asks a question. Answer it.",
     "idea": "The person offers an idea. Say whether and how the council would apply it, its cost and any risk.",
