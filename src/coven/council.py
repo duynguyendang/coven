@@ -147,10 +147,19 @@ GUIDE = {
 }
 
 
+def addressed_witch(message: dict) -> str | None:
+    """The label of the witch a message is addressed to, or None when it goes to the Chair (or to no one)."""
+    to = message.get("to")
+    return PERSONAS[to] if to in PERSONAS and to != "chair" else None
+
+
 def prompt_for(root: Path, message: dict, chat: dict, notes: list[dict] | None = None) -> str:
     """The request for one message: the role, the person's words, the task and some context."""
-    role = message.get("to") if message.get("to") in PERSONAS else "chair"
-    lines = [f"Speak as `{role}` ({PERSONAS[role]}).", GUIDE.get(message.get("kind"), GUIDE["ask"]), ""]
+    witch = addressed_witch(message)
+    voice = ("You answer as the council, never in a witch's name."
+             if witch is None else
+             f"The person addressed {witch}. The council answers on behalf of that witch, as the council, never in her name.")
+    lines = [voice, GUIDE.get(message.get("kind"), GUIDE["ask"]), ""]
     lines.append(f"The person ({message.get('author') or 'someone'}) wrote, as {message.get('kind') or 'ask'}:")
     lines.append(f"<<<{str(message.get('message', ''))[:MAX_REQUEST_CHARS]}>>>")
     task_ref = message.get("task")
@@ -381,7 +390,7 @@ def clip(text: str, limit: int = board.MAX_CHAT_CHARS) -> str:
 
 def answer_one(root: Path, message: dict, chat: dict, notes: list[dict] | None = None, runner=run_agent) -> dict:
     """Answer one human message and post it. An agent that fails still gets a reply: the error."""
-    role = message.get("to") if message.get("to") in PERSONAS else "chair"
+    role = "chair"  # the council speaks, never the addressed witch: she is the topic, named by a label in the answer
     # One voice per message, decided by a claim on the message (the same claim a host's Chair takes), not by timing.
     try:
         held = board.claim(root, {"spec": "chat", "task_id": message["message_id"], "paths": []}, agent="council-chat")
@@ -406,8 +415,10 @@ def _answer_held(root: Path, message: dict, chat: dict, notes, runner, role: str
         # While this run thought, a host's Chair (or another listener) answered: one voice per message, so stay quiet.
         _remember(root, message["message_id"])
         return {"message_id": message["message_id"], "role": role, "kind": "skipped", "answer": ""}
+    witch = addressed_witch(message)
+    label = f"The council, on behalf of {witch}: " if witch else ""
     if text:
-        event = board.answer(root, message["message_id"], clip(text), role=role)
+        event = board.answer(root, message["message_id"], label + clip(text, board.MAX_CHAT_CHARS - len(label)), role=role)
     else:
         event = board.answer(root, message["message_id"], f"The council could not answer: {plain_error(error)}", role=role, kind="error")
     _remember(root, message["message_id"])
