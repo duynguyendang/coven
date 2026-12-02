@@ -38,6 +38,7 @@ export const CHAT_RUN_KEEP_SECONDS = 3600;
 const CHAT_RUN_STATES = new Set(["working", "answered", "failed"]);
 
 /** Seconds a task's holder may stay unseen before another host may take the task over (R8.1). Read at use, so a test can set it. */
+const CHAT_ANSWERED_SECONDS = 120;
 export const takeoverSeconds = (): number => {
   const n = Number((globalThis as any).process?.env?.COVEN_TAKEOVER_SECONDS);
   return n > 0 ? n : 600;
@@ -530,8 +531,30 @@ export class Board {
     return [...this.claims.values()].filter((c) => c.project_id === projectId && !c.released_at && (c.lease_until || "") > at);
   }
 
+  /** A claim on a `chat#<id>` ref is refused while its chat_run is working (started within takeoverSeconds) or answered in the
+   *  last CHAT_ANSWERED_SECONDS. A failed run never blocks. The claimant's own active claim on the ref is a renewal and passes. */
+  chatClash(projectId: string, wanted: Json, at: string): Json | null {
+    const id = String(wanted.task_id ?? "");
+    const ref = id.startsWith("chat#") ? id : wanted.spec === "chat" ? `chat#${id}` : "";
+    if (!ref) return null;
+    const same = (c: Json) => (c.task_id === wanted.task_id && (c.spec ?? null) === (wanted.spec ?? null)) && c.member === wanted.member;
+    if (this.active(projectId, at).some(same)) return null;
+    const run = this.chatRuns.get(projectId)?.get(ref);
+    if (!run) return null;
+    const now = Date.parse(at);
+    if (run.state === "working" && !run.ended_at && now - Date.parse(run.started_at) <= takeoverSeconds() * 1000) {
+      return { reason: "chat run working", ref, held_agent: run.agent ?? null };
+    }
+    if (run.state === "answered" && run.ended_at && now - Date.parse(run.ended_at) <= CHAT_ANSWERED_SECONDS * 1000) {
+      return { reason: "chat recently answered", ref, held_agent: run.agent ?? null };
+    }
+    return null;
+  }
+
   /** Why a claim may not be taken, or null. Same member re-claiming is a renewal, not a conflict. */
   conflict(projectId: string, wanted: Json, at = new Date().toISOString()): Json | null {
+    const chat = this.chatClash(projectId, wanted, at);
+    if (chat) return chat;
     for (const c of this.active(projectId, at)) {
       // Two processes of one host are two claimants while both are alive: a new process may not start what the old one
       // still runs. Once the old one is silent (a restart), its host's new process takes its claims over.
