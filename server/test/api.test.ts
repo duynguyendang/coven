@@ -431,7 +431,13 @@ describe("hand-merge of an accepted branch that no branch_report lists", () => {
     assert.deepEqual([ok.status, ok.body.host_id], [201, H]);
     assert.equal(accepts().get(task).request_id, requestId, "no new task_accept");
     assert.equal((s.store as any).events.size, before + 1, "one event: the branch_action");
+    // merging or held, fresh, host online: refused (it would race the host's merge)
+    for (const state of ["merging", "held"]) {
+      Object.assign(accepts().get(task), { merge_state: state, ts: new Date().toISOString() });
+      assert.equal((await act()).status, 409, `${state} and fresh with its host online`);
+    }
     // merged: refused even when stale
+    accepts().get(task).ts = new Date(Date.now() - 16 * 60 * 1000).toISOString();
     accepts().get(task).merge_state = "merged";
     assert.equal((await act()).status, 409);
     // fresh but its host is gone: allowed

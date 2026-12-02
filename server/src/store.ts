@@ -664,7 +664,7 @@ export class MemoryStore {
       const acc = [...(this.board.accepts.get(projectId)?.values() ?? [])].find((a: Json) => a.accepted && a.branch === branch);
       if (!acc || acc.merge_state === "merged") return null;
       const fresh = Date.now() - Date.parse(acc.ts || "") < HAND_MERGE_STALE_MS;
-      if (acc.merge_state === "requested" && fresh && this.board.hostOnline(projectId, acc.host_id)) return null;
+      if (fresh && this.board.hostOnline(projectId, acc.host_id)) return null;
       listed = acc;
     }
     const event = this.boardEvent(projectId, "branch_action", undefined, { branch, host_id: listed.host_id, action, author }, "web");
