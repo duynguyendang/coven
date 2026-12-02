@@ -706,6 +706,10 @@ export class Board {
         const t = tasks.get(r.ref);
         const status = this.statuses.get(projectId)?.get(r.ref);
         const asked = r.ref.startsWith("chat#") ? chat.get(r.ref.slice(5)) : null;
+        // A closed task (done, merged, replaced, abandoned, or completed in tasks.md with no status) with no `working`
+        // status at or after this run started is a leftover run: hide it.
+        const closed = ["done", "merged", "replaced", "abandoned"].includes(status?.state) || (!status && t?.status === "completed");
+        if (closed && !(status?.state === "working" && (status.ts || "") >= r.started_at)) continue;
         const ownStatus = status && (status.ts || "") >= r.started_at ? status : null; // a status from before this run is not its own
         const stage = !ownStatus ? "claimed" : ({ working: "running", submitted: "waiting for review", answered: "done", done: "done",
           failed: "failed", queued: "queued" } as Json)[ownStatus.state] ?? "running";

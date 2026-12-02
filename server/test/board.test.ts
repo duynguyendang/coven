@@ -749,6 +749,15 @@ describe("several hosts (spec multi-host)", () => {
       m = (await board(s.base)).monitor;
       assert.ok(!m.runs.some((r: Json) => r.process === "p_0000bbbb"));
       assert.ok(!m.runs.find((r: Json) => r.ref === chatRef).duplicate, "one run left on it: no longer a duplicate");
+      // closed tasks hide their runs: a person's done, a doer's replaced; a task with a fresh `working` status stays
+      await send(s.base, [online("p_0000ffff", [{ ref: "s#5", agent: "elf", started_at: at(60) }, { ref: "s#6", agent: "elf", started_at: at(60) }, { ref: "s#7", agent: "elf", started_at: at(60) }, { ref: "s#8", agent: "elf", started_at: at(60) }, { ref: "s#9", agent: "elf", started_at: at(60) }], 0, "wsl")], "wsl");
+      await send(s.base, [ev("spec_artifact_updated", { artifact: "tasks", spec: "s", total: 2, done: 1, in_progress: 0, queued: 0, optional: 0,
+        tasks: [{ task_id: "8", title: "open", status: "not_started" }, { task_id: "9", title: "ticked", status: "completed" }] })]);
+      for (const task of ["s#5", "s#7"]) assert.equal((await postJson(s.base, "/v1/board/done", { project_id: "shop", task, author: "duy" }, auth())).status, 201);
+      await send(s.base, [ev("task_status", { task: "s#6", state: "replaced", agent: "elf" })]);
+      await send(s.base, [ev("task_status", { task: "s#8", state: "working", agent: "elf" })]);
+      m = (await board(s.base)).monitor;
+      assert.deepEqual(m.runs.filter((r: Json) => r.process === "p_0000ffff").map((r: Json) => r.ref), ["s#8"], "the closed tasks' runs (done, replaced, completed with no status) are hidden; s#8 is working and stays");
       const bad = await send(s.base, [ev("host_online", { agents: [], slots: 1, process: "nope", runs: [{ ref: "x" }] })]);
       assert.equal(bad.body.accepted, 0, "a bad process id or run is refused");
     } finally { await s.close(); }
