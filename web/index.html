@@ -1724,6 +1724,7 @@
       if (r.doer_verdict === "pass") chips.push({ label: `${name} pass`, tone: "accept", review: true });
       else if (r.doer_verdict === "changes") chips.push({ label: `${name} changes`, tone: "reject", review: true });
       else if (r.doer_state === "failed") chips.push({ label: `${name} failed`, tone: "reject", review: true });
+      else if (isDoneTask(t) && !(t.doer_ts && r.doer_ts && r.doer_ts > t.doer_ts)) continue; // closed, and no run started after the close: not running
       else chips.push({ label: `${name} running`, tone: "working", review: true });
     }
     const a = t.accept;

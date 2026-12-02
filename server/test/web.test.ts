@@ -1551,6 +1551,27 @@ describe("session screen", () => {
     await go("#/");
   });
 
+  test("board: a closed task shows no RUNNING chip unless a run started after the close", async () => {
+    const tk = (id: string) => ({ task_id: id, title: `T${id}`, status: "not_started", paths: ["x/"] });
+    await send("cr", "member_cr", [
+      { ...ev("member_cr", "cr", "spec_artifact_updated", { artifact: "tasks", spec: "s", total: 2, done: 0, in_progress: 0, queued: 0, optional: 0, tasks: [tk("1"), tk("2")] }, 40), member: "cr" },
+      { ...ev("member_cr", "cr", "task_created", { task: "council#cr-a", title: "Test s#1", agent: "white-hat", review_of: "s#1", branch: "coven/s-1", expects: "review" }, 39), member: "cr" },
+      { ...ev("member_cr", "cr", "task_status", { task: "council#cr-a", state: "working", agent: "white-hat" }, 30), member: "cr" },
+      { ...ev("member_cr", "cr", "task_merged", { task: "s#1", branch: "coven/s-1", commit: "abc1234def", base: "main", reviewers: ["white-hat"], decided_by: "grey-witch" }, 20), member: "cr" },
+      { ...ev("member_cr", "cr", "task_created", { task: "council#cr-b", title: "Test s#2", agent: "black-hat", review_of: "s#2", branch: "coven/s-2", expects: "review" }, 19), member: "cr" },
+      { ...ev("member_cr", "cr", "task_status", { task: "council#cr-b", state: "working", agent: "black-hat" }, 18), member: "cr" },
+      { ...ev("member_cr", "cr", "task_merged", { task: "s#2", branch: "coven/s-2", commit: "def1234abc", base: "main", reviewers: ["black-hat"], decided_by: "grey-witch" }, 17), member: "cr" },
+      { ...ev("member_cr", "cr", "task_created", { task: "council#cr-c", title: "Rework test s#2", agent: "white-hat", review_of: "s#2", branch: "coven/s-2", expects: "review" }, 6), member: "cr" },
+      { ...ev("member_cr", "cr", "task_status", { task: "council#cr-c", state: "working", agent: "white-hat" }, 5), member: "cr" }]);
+    await go("#/board/cr", 600);
+    openColumn("done");
+    const chips = (ref: string) => (doc().querySelector(`[data-key="row-${ref}"] [data-flow-chips]`)?.textContent || "").replace(/\s+/g, " ");
+    assert.doesNotMatch(chips("s#1"), /running/, "closed, its run began before the close");
+    assert.match(chips("s#2"), /White Hat Witch running/, "a run after the close shows");
+    assert.doesNotMatch(chips("s#2"), /Black Hat Witch running/, "the old run stays hidden");
+    await go("#/");
+  });
+
   test("board: a merged task says by whom; a review row shows its verdict", async () => {
     await send("am", "member_am", [
       { ...ev("member_am", "am", "spec_artifact_updated", { artifact: "tasks", spec: "s", total: 1, done: 0, in_progress: 0, queued: 0, optional: 0, tasks: [{ task_id: "1", title: "Cart", status: "not_started", paths: ["x/"] }] }, 4), member: "am" },
