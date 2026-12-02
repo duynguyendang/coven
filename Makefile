@@ -59,6 +59,7 @@ deploy:
 
 # The Cloudflare Worker (a test cloud).
 deploy-cloudflare:
+	-@scripts/check-cloudflare.sh
 	cd server/worker && npx wrangler deploy
 
 doctor:
