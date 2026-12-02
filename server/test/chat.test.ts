@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
 
 import type { Json } from "../src/events.ts";
+import { Board } from "../src/board.ts";
 import { SqlStore } from "../src/sqlstore.ts";
 import { auth, getJson, postJson, startServer } from "./helpers.ts";
 
@@ -193,5 +194,32 @@ describe("council chat", () => {
     const again = new SqlStore(sql);
     await again.hydrate();
     assert.deepEqual(again.chatView("shop").messages.map((m: Json) => m.message), ["Still there?", "Yes."]);
+  });
+});
+
+describe("chat claims", () => {
+  const T = (s: number) => new Date(Date.parse("2026-01-01T00:00:00Z") + s * 1000).toISOString();
+  const run = (s: number, ref: string, state: string): Json => ({ event_id: `e_${ref}_${s}`, project_id: "p", type: "chat_run", ts: T(s), member: "wsl", payload: { ref, agent: "elf", state } });
+  const want = (ref: string, member = "ana"): Json => ({ spec: null, task_id: ref, member, kind: "task", paths: [], agent: "elf" });
+
+  test("refused while working or just answered, never after a failure; renewals pass", () => {
+    const b = new Board();
+    b.apply(run(0, "chat#w", "working"));
+    assert.equal(b.conflict("p", want("chat#w"), T(10))?.reason, "chat run working");
+    assert.equal(b.conflict("p", want("chat#w"), T(10 + 100000)), null, "a stale working run does not block");
+    b.apply(run(1, "chat#a", "answered"));
+    assert.equal(b.conflict("p", want("chat#a"), T(60))?.reason, "chat recently answered");
+    assert.equal(b.conflict("p", want("chat#a"), T(1 + 130)), null);
+    b.apply(run(2, "chat#f", "failed"));
+    assert.equal(b.conflict("p", want("chat#f"), T(3)), null);
+    assert.equal(b.conflict("p", want("task-1"), T(3)), null, "not a chat ref");
+  });
+
+  test("the member's own active claim renews", () => {
+    const b = new Board();
+    b.apply({ event_id: "c1", project_id: "p", type: "task_claimed", ts: T(0), member: "ana", payload: { claim_id: "clm_1", ...want("chat#w"), lease_until: T(600) } });
+    b.apply(run(1, "chat#w", "working"));
+    assert.equal(b.conflict("p", want("chat#w"), T(10)), null);
+    assert.equal(b.conflict("p", want("chat#w", "bo"), T(10))?.reason, "chat run working");
   });
 });
