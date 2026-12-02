@@ -116,7 +116,7 @@ class Host(_Intake, _Branches):
     def _chair_sweep(self, view: dict) -> list[dict]:
         """Every CHAIR_SWEEP_EVERY seconds, only while this host holds the lease: turn the board's findings into jobs (autonomous-tasks R3.3)."""
         if not self.chair_held:
-            self._chair_dispatch = self._chair_sweep_at = None  # drop this host's memory; a later holder seeds from the marks on board notes
+            self._chair_dispatch = self._chair_sweep_at = None  # drop this host's memory; a later holder starts empty; only Scribe rounds come from the board
             return []
         now = self.clock()
         if self._chair_sweep_at is not None and now - self._chair_sweep_at < chair.SWEEP_EVERY:
