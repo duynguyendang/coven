@@ -82,23 +82,41 @@ def audit_task(root: Path, spec: str, task: dict, board_specs: list[dict], local
     row: dict = {"task": ref, "state": task.get("doer_state") or ("claimed" if task.get("claimed_by") else None),
                  "branch": branch, "local": bool(local_ref), "origin": bool(origin_ref), "commit": tip}
     in_base = None
+    row["merge"] = None
     if tip and base:
-        in_base = _git(root, "merge-base", "--is-ancestor", tip, base) is not None
+        if _git(root, "merge-base", "--is-ancestor", tip, base) is None:
+            in_base = False
+        else:
+            # A branch that never got a commit of its own is an ancestor of the base too. Only a merge commit that
+            # names the branch is evidence of a merge; an ancestor alone stays unknown (None), never "merged".
+            merge = _git(root, "log", base, "--merges", "-F", f"--grep=Merge {branch} ", "--format=%H", "-1")
+            if merge:
+                in_base, row["merge"] = True, merge
     # a spec with a tasks.md here can say a task is gone; a board-only spec (chat tasks) cannot
     has_file = any(t.get("spec") == spec for t in local_tasks.values())
     in_md = (ref in local_tasks) if has_file else None
     mine = _paths(task, local_tasks.get(ref))
     later = None
     why = None
-    if mine:
+    if mine and tip:
         later = False
+        tip_time = _git(root, "log", "-1", "--format=%ct", tip)
         for s in board_specs:
             for o in s.get("tasks") or []:
                 oref = f"{s.get('spec')}#{o.get('task_id')}"
                 merged = o.get("merged")
-                if oref == ref or not merged:
+                if oref == ref or not merged or not merged.get("commit"):
                     continue
-                if specmap.paths_overlap(mine, _paths(o, local_tasks.get(oref))):
+                theirs = _paths(o, local_tasks.get(oref))
+                # superseded only when the merged task declares every path of this one, its commit is in the
+                # base here, and it is newer than this branch's tip; any doubt leaves `later` unknown
+                if not theirs or not all(specmap.covers({"paths": theirs}, p) for p in mine):
+                    continue
+                when = _git(root, "log", "-1", "--format=%ct", merged["commit"])
+                if when is None or tip_time is None or _git(root, "merge-base", "--is-ancestor", merged["commit"], base) is None:
+                    later = None if later is False else later
+                    continue
+                if int(when) >= int(tip_time):
                     later, why = True, {"task": oref, "commit": merged.get("commit")}
                     break
             if later:

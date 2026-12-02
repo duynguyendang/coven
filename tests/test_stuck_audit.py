@@ -71,7 +71,12 @@ def _task(tid, **kw):
 def test_audit_classes_with_evidence(tmp_path, monkeypatch):
     root = _repo(tmp_path)
     monkeypatch.setenv("COVEN_BASE_BRANCH", "main")
-    _git(root, "branch", "coven/council-r1")  # at the base tip: merged
+    _git(root, "checkout", "-qb", "coven/council-r1")
+    (root / "m.txt").write_text("m")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "work")
+    _git(root, "checkout", "-q", "main")
+    _git(root, "merge", "-q", "--no-ff", "-m", "Merge coven/council-r1 (council#r1): ok", "coven/council-r1")
     _git(root, "checkout", "-qb", "coven/council-r2")
     (root / "b.txt").write_text("b")
     _git(root, "add", ".")
@@ -81,7 +86,7 @@ def test_audit_classes_with_evidence(tmp_path, monkeypatch):
         _task("r1"), _task("r2"), _task("r3", branch_host="other-host"), {"task_id": "r4", "doer_state": "done"}]}]}
     rows = {r["task"]: r for r in stuck_audit.audit(root, view, "me")}
     assert set(rows) == {"council#r1", "council#r2", "council#r3"}
-    assert rows["council#r1"]["class"] == "done-merged" and rows["council#r1"]["commit"]
+    assert rows["council#r1"]["class"] == "done-merged" and rows["council#r1"]["commit"] and rows["council#r1"]["merge"]
     assert rows["council#r2"]["branch"] == "coven/council-r2" and rows["council#r2"]["class"] == "unknown"
     assert rows["council#r3"]["class"] == "unknown" and "other-host" in rows["council#r3"]["next"]
     assert "council#r1  done-merged" in stuck_audit.render(list(rows.values()))
@@ -95,11 +100,12 @@ def test_audit_superseded_by_merged_task_on_same_paths(tmp_path, monkeypatch):
     _git(root, "add", ".")
     _git(root, "commit", "-qm", "work")
     _git(root, "checkout", "-q", "main")
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
     view = {"specs": [{"spec": "council", "tasks": [
         _task("r2", paths=["src/x.py"]),
-        {"task_id": "r1", "doer_state": "done", "paths": ["src/x.py"], "merged": {"commit": "abc123"}}]}]}
+        {"task_id": "r1", "doer_state": "done", "paths": ["src/"], "merged": {"commit": head}}]}]}
     (row,) = stuck_audit.audit(root, view, "me")
-    assert row["class"] == "superseded" and row["later_merged"] == {"task": "council#r1", "commit": "abc123"}
+    assert row["class"] == "superseded" and row["later_merged"] == {"task": "council#r1", "commit": head}
 
 
 def test_audit_makes_no_board_write(tmp_path, monkeypatch):
@@ -108,6 +114,30 @@ def test_audit_makes_no_board_write(tmp_path, monkeypatch):
     root = _repo(tmp_path)
     monkeypatch.setattr(board, "_call", lambda *a, **k: (_ for _ in ()).throw(AssertionError("board call")))
     assert stuck_audit.audit(root, {"specs": [{"spec": "council", "tasks": [_task("r9")]}]}, "me")[0]["class"] == "unknown"
+
+
+def test_branch_without_own_commits_is_not_merged(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    monkeypatch.setenv("COVEN_BASE_BRANCH", "main")
+    _git(root, "branch", "coven/council-r1")  # at the base tip, never worked
+    (row,) = stuck_audit.audit(root, {"specs": [{"spec": "council", "tasks": [_task("r1")]}]}, "me")
+    assert row["class"] == "unknown" and row["merge"] is None
+
+
+def test_overlapping_but_narrower_merged_task_does_not_supersede(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    monkeypatch.setenv("COVEN_BASE_BRANCH", "main")
+    _git(root, "checkout", "-qb", "coven/council-r2")
+    (root / "c.txt").write_text("c")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "work")
+    _git(root, "checkout", "-q", "main")
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+    view = {"specs": [{"spec": "council", "tasks": [
+        _task("r2", paths=["src/x.py", "src/y.py"]),
+        {"task_id": "r1", "doer_state": "done", "paths": ["src/x.py"], "merged": {"commit": head}}]}]}
+    (row,) = stuck_audit.audit(root, view, "me")
+    assert row["class"] != "superseded"
 
 
 def test_no_stuck_tasks():
