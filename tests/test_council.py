@@ -61,6 +61,17 @@ def test_addressed_witch_is_the_label_or_none_for_the_chair():
     assert council.addressed_witch({}) is None and council.addressed_witch({"to": "nobody"}) is None
 
 
+def test_a_long_answer_to_a_witch_still_fits_with_its_label(root, monkeypatch):
+    sent_text = []
+    monkeypatch.setattr(council.board, "claim", lambda *a, **k: None)
+    monkeypatch.setattr(council.board, "answer", lambda _r, _id, text, role, kind="answer": sent_text.append((text, role)) or {"payload": {"kind": kind, "message": text}})
+    monkeypatch.setattr(council, "superseded", lambda *a: False)
+    council.answer_one(root, msg(1, to="red-team"), {"messages": []}, runner=lambda *a: ("Word. " * 200, None))
+    text, role = sent_text[0]
+    assert role == "chair" and text.startswith("The council, on behalf of Black Hat Witch — Red Team: ")
+    assert len(text) <= council.board.MAX_CHAT_CHARS
+
+
 def test_the_answer_is_the_runs_final_text_and_failures_are_errors():
     assert council.final_text(stream("Not yet:  ttlDays=0\n\nwould delete everything.")) == ("Not yet: ttlDays=0\nwould delete everything.", None), \
         "lines are kept (a host splits steps on them); spaces inside a line are tidied"
@@ -126,10 +137,13 @@ def test_listening_answers_each_waiting_message_once_and_reports_presence(root, 
         return ("Run the sqlstore tests." if len(asked) == 1 else None, None if len(asked) == 1 else "no answer within 300 s")
 
     results = council.listen(root, once=True, runner=runner, out=lambda line: None)
-    assert [(r["message_id"], r["role"], r["kind"]) for r in results] == [("m1", "tester", "answer"), ("m2", "chair", "error")]
+    assert [(r["message_id"], r["role"], r["kind"]) for r in results] == [("m1", "chair", "answer"), ("m2", "chair", "error")]
     answers = sent(root, "chat_message")
     assert [(a["payload"]["role"], a["payload"]["reply_to"], a["payload"]["persona"], a["payload"]["kind"]) for a in answers] == [
-        ("council", "m1", "tester", "answer"), ("council", "m2", "chair", "error")]
+        ("council", "m1", "chair", "answer"), ("council", "m2", "chair", "error")]
+    label = f"The council, on behalf of {council.addressed_witch(chat['messages'][0])}: "
+    assert answers[0]["payload"]["message"] == label + "Run the sqlstore tests." and "tester" not in label.lower().split()[0], \
+        "an answer to a witch is the council's, with a code-added label naming her"
     assert answers[1]["payload"]["message"] == "The council could not answer: no answer within 300 s."
     assert all(a["run_id"].startswith("member_") for a in answers), "answers are coordination, not a session"
     assert len(sent(root, "council_listening")) >= 1
