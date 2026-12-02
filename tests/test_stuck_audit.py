@@ -98,14 +98,28 @@ def test_audit_superseded_by_merged_task_on_same_paths(tmp_path, monkeypatch):
     _git(root, "checkout", "-qb", "coven/council-r2")
     (root / "c.txt").write_text("c")
     _git(root, "add", ".")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z")  # the branch tip is old
     _git(root, "commit", "-qm", "work")
     _git(root, "checkout", "-q", "main")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2024-06-01T00:00:00Z")  # the merged task's commit is newer
+    (root / "d.txt").write_text("d")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "later task")
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
     view = {"specs": [{"spec": "council", "tasks": [
         _task("r2", paths=["src/x.py"]),
         {"task_id": "r1", "doer_state": "done", "paths": ["src/"], "merged": {"commit": head}}]}]}
     (row,) = stuck_audit.audit(root, view, "me")
     assert row["class"] == "superseded" and row["later_merged"] == {"task": "council#r1", "commit": head}
+    # an older merged commit than the branch tip is not "later": no supersede
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2023-01-01T00:00:00Z")
+    (root / "e.txt").write_text("e")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "older")
+    old = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+    view["specs"][0]["tasks"][1]["merged"]["commit"] = old
+    (row,) = stuck_audit.audit(root, view, "me")
+    assert row["class"] != "superseded"
 
 
 def test_audit_makes_no_board_write(tmp_path, monkeypatch):
