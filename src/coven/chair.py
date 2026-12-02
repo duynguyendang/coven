@@ -24,7 +24,7 @@ _reported: set[str] = set()
 
 
 def forget() -> None:
-    """Report everything again (a new Chair holder starts with no memory)."""
+    """Report everything again (a new Chair holder starts empty; only Scribe rounds come back from the board)."""
     _reported.clear()
 
 
@@ -163,7 +163,7 @@ def board_rounds(tasks: dict, ref: str, since: datetime | None) -> int:
 
 
 class Dispatcher:
-    """Turns findings into jobs for the right witch, within a model budget. Holds its own memory: make a new one on gaining the lease.
+    """Turns findings into jobs for the right witch, within a model budget. Holds its own memory: make a new one on gaining the lease; a new holder does not read the old holder's file.
 
     The caller supplies the effects, so this module needs no network of its own:
     `create(job_id, title, agent, detail)` makes a council job (one model run); `ask(ref, text)` puts a question to a person;
@@ -173,7 +173,7 @@ class Dispatcher:
     Dev's next prompt shows (as untrusted text). It never sends `done` itself.
 
     Every way out of a stopped task ends in `requeue`, `held` or a question to a person: a task is never left with no next step.
-    With `state_path`, the memory survives a restart of the host and a change of lease holder."""
+    With `state_path`, the memory survives a restart of the host. It is per host (chair.json is not shared), so a new lease holder starts empty. Only the Scribe round count comes back from the board (`board_rounds`)."""
 
     def __init__(self, create: Callable, ask: Callable, send: Callable, review: Callable, signoff: Callable | None = None,
                  per_hour: int | None = None, clock: Callable[[], float] = time.time, requeue: Callable | None = None,
