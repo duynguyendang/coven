@@ -912,6 +912,38 @@ describe("retry (FR-H9)", () => {
   });
 });
 
+describe("retry of a working task", () => {
+  const seed = async (base: string, hosts: string[]) => {
+    const old = (n: number) => new Date(Date.now() - 7200_000 + n * 1000).toISOString();
+    const events: Json[] = [{ event_id: "evt_rw0", project_id: "shop", run_id: "member_wsl-1", type: "spec_artifact_updated", ts: old(0), source: "coven-cli", member: "wsl-1", payload: { spec: "s", tasks: [{ task_id: "1", title: "x" }] } }];
+    hosts.forEach((h, i) => events.push({ event_id: `evt_rw${i + 1}`, project_id: "shop", run_id: "member_wsl-1", type: "task_status", ts: old(i + 1), source: "coven-cli", member: h,
+      payload: { task: "s#1", state: "working", agent: "green-witch", attempt_id: `0123456789abcdef.${i + 1}` } }));
+    await postJson(base, "/v1/events", { project_id: "shop", run_id: "member_wsl-1", events }, auth());
+    return async () => (await getJson(base, "/v1/board?project_id=shop")).body.specs.find((x: Json) => x.spec === "s").tasks[0];
+  };
+
+  test("a working task that is not orphaned with two takeovers is refused", async () => {
+    const s = await startServer();
+    try {
+      const view = await seed(s.base, ["a", "b"]);
+      assert.equal((await postJson(s.base, "/v1/board/retry", { project_id: "shop", task: "s#1", author: "duy" }, auth())).status, 409);
+      assert.equal((await view()).doer_state, "working");
+    } finally { await s.close(); }
+  });
+
+  test("an orphaned working task with two takeovers is queued and its count cleared", async () => {
+    const s = await startServer();
+    try {
+      const view = await seed(s.base, ["a", "b", "a"]);
+      const before = await view();
+      assert.deepEqual([before.orphaned, before.takeovers], [true, 2]);
+      assert.equal((await postJson(s.base, "/v1/board/retry", { project_id: "shop", task: "s#1", author: "duy" }, auth())).status, 201);
+      const after = await view();
+      assert.deepEqual([after.doer_state, after.takeovers, after.orphaned], ["queued", 0, false]);
+    } finally { await s.close(); }
+  });
+});
+
 describe("council reply repeat rule", () => {
   let ids: string[] = [];
   const reply = (id: string, run: string, message: string, extra: Json = {}): Json => ({
