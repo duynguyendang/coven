@@ -2397,7 +2397,7 @@
   }
   /* --------------------------------------------------------------- witch monitor */
   /** One row per active run of every host process (never merged: two runs on one task are two rows). Observe only. */
-  const STAGE_TONE = { claimed: "grey", running: "working", "waiting for review": "warn", done: "accept", failed: "reject", held: "warn" };
+  const STAGE_TONE = { claimed: "grey", queued: "grey", running: "working", "waiting for review": "warn", done: "accept", failed: "reject", held: "warn" };
   const HEARTBEAT_TONE = { fresh: "live", STALE: "stale", DISCONNECTED: "disconnected" };
   function monitorHtml(b) {
     const m = b.monitor;

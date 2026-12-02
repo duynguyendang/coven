@@ -2114,6 +2114,23 @@ describe("keyboard, safety and states", () => {
     await go("#/");
   });
 
+  test("board: the monitor shows a queued run with a neutral badge, not the failure one", async () => {
+    const m = (e: Json) => ({ ...e, member: "wsl-q" });
+    await send("mq1", "member_mq1", [
+      m(ev("member_mq1", "mq1", "spec_artifact_updated", { artifact: "tasks", spec: "mq1", total: 1, done: 0, in_progress: 0, queued: 0, optional: 0,
+        tasks: [{ task_id: "1", title: "Again", status: "not_started", paths: ["a/"], agent: "elf" }] }, 30)),
+      m(ev("member_mq1", "mq1", "task_status", { task: "mq1#1", state: "queued", agent: "elf" }, 1)),
+      m(ev("member_mq1", "mq1", "host_online", { agents: ["elf"], slots: 2, running: ["mq1#1"], process: "p_0000bbbb",
+        runs: [{ ref: "mq1#1", started_at: at(4), agent: "elf" }] }, 1))]);
+    await go("#/board/mq1", 600);
+    const badge = doc().querySelector('.monitor .mon-row[data-key="mon-mq1#1-p_0000bbbb"] .mon-stage .badge')!;
+    assert.ok(badge, "the queued run has a row");
+    assert.equal(badge.textContent!.trim(), "queued");
+    assert.ok(badge.classList.contains("grey"), "neutral tone");
+    assert.ok(!badge.classList.contains("reject") && !badge.classList.contains("warn"), "not the failure or warning style");
+    await go("#/");
+  });
+
   test("board: the final evaluation of a submitted branch: Request changes asks why, Accept asks the host to merge", async () => {
     await send("shop", "member_ac", [{ ...ev("member_ac", "shop", "spec_artifact_updated", { artifact: "tasks", spec: "evalu", total: 1, done: 0, in_progress: 0,
       queued: 0, optional: 0, tasks: [{ task_id: "1", title: "Judge me", status: "not_started", paths: ["judge/"] }] }, 1), member: "ac" },
