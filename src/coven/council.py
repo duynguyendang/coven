@@ -416,11 +416,11 @@ def _answer_held(root: Path, message: dict, chat: dict, notes, runner, role: str
         _remember(root, message["message_id"])
         return {"message_id": message["message_id"], "role": role, "kind": "skipped", "answer": ""}
     witch = addressed_witch(message)
-    label = f"The council, on behalf of {witch}: " if witch else ""
+    label = f"Council, on {witch}'s behalf: " if witch else ""
     if text:
         event = board.answer(root, message["message_id"], label + clip(text, board.MAX_CHAT_CHARS - len(label)), role=role)
     else:
-        event = board.answer(root, message["message_id"], f"The council could not answer: {plain_error(error)}", role=role, kind="error")
+        event = board.answer(root, message["message_id"], label + f"The council could not answer: {plain_error(error)}", role=role, kind="error")
     _remember(root, message["message_id"])
     return {"message_id": message["message_id"], "role": role, "kind": event["payload"]["kind"], "answer": event["payload"]["message"]}
 
