@@ -737,6 +737,12 @@ describe("several hosts (spec multi-host)", () => {
       await send(s.base, [online("p_0000eeee", [{ ref: "s#4", agent: "elf", started_at: at(9000) }], 4000, "gone")], "gone");
       m = (await board(s.base)).monitor;
       assert.deepEqual(Object.fromEntries(m.runs.map((r: Json) => [r.ref, r.heartbeat])), { [chatRef]: "fresh", "s#1": "fresh", "s#2": "STALE", "s#3": "DISCONNECTED" });
+      // a run's own latest status decides its stage: queued is its own stage, failed stays failed
+      const stageOf = async (ref: string) => (await board(s.base)).monitor.runs.find((r: Json) => r.ref === ref).stage;
+      await send(s.base, [ev("task_status", { task: "s#2", state: "queued", agent: "elf" })]);
+      assert.equal(await stageOf("s#2"), "queued", "a queued run reads queued, not failed");
+      await send(s.base, [ev("task_status", { task: "s#2", state: "failed", agent: "elf" })]);
+      assert.equal(await stageOf("s#2"), "failed");
       assert.ok(m.witch_last_seen["grey-witch"] && m.witch_last_seen.elf, "when each witch was last on a host");
       // the run ends: the next announcement drops it
       await send(s.base, [online("p_0000bbbb", [], 0)], "wsl");

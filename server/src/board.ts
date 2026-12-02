@@ -685,7 +685,7 @@ export class Board {
         const asked = r.ref.startsWith("chat#") ? chat.get(r.ref.slice(5)) : null;
         const ownStatus = status && (status.ts || "") >= r.started_at ? status : null; // a status from before this run is not its own
         const stage = !ownStatus ? "claimed" : ({ working: "running", submitted: "waiting for review", answered: "done", done: "done",
-          failed: "failed", queued: "failed" } as Json)[ownStatus.state] ?? "running";
+          failed: "failed", queued: "queued" } as Json)[ownStatus.state] ?? "running";
         runs.push({
           ref: r.ref, title: t?.title ?? (asked ? String(asked.message).slice(0, 80) : null), agent: r.agent ?? t?.claimed_agent ?? t?.agent ?? null,
           host: proc.host, host_id: proc.host_id, process: proc.process, run_id: r.attempt_id, started_at: r.started_at, stage,
