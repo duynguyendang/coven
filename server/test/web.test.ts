@@ -2933,3 +2933,33 @@ describe("polling timers", () => {
     assert.deepEqual(polls(), before, "the same polls after two re-logins, not more");
   });
 });
+
+describe("stale Accept", () => {
+  const api = () => (dom.window as any).__coven;
+  const minsAgo = (n: number) => new Date(Date.now() - n * 60000).toISOString();
+  const mk = (state: string, mins: number, online: boolean | undefined): Json => ({ ref: "s#1", spec: "s", task_id: "1", doer_state: "submitted", branch: "coven/s-1", branch_host: "h_1",
+    branch_host_online: online, accept: { decision: "accept", by: "ana", ts: minsAgo(mins), merge_state: state } });
+  const need = (t: Json) => JSON.parse(JSON.stringify(api().needsYou(t, [], [])));
+
+  test("fresh accept on an online host is not stale", () => {
+    assert.equal(need(mk("requested", 2, true)), null);
+    assert.match(api().acceptLine(mk("requested", 2, true)).facts.join(""), /ana 2 min ago on <code>coven\/s-1<\/code>/);
+    assert.doesNotMatch(api().acceptLine(mk("requested", 2, true)).facts.join(""), /stale/);
+  });
+
+  test("an old requested accept is stale with branch, age and why", () => {
+    const n = need(mk("requested", 40, true));
+    assert.equal(n.kind, "stale");
+    assert.equal(n.branch, "coven/s-1");
+    assert.equal(n.age, "40 min");
+    assert.match(n.why, /40 min ago/);
+    assert.match(api().acceptLine(mk("requested", 40, true)).facts.join(""), /badge warn">Stale/);
+  });
+
+  test("an unmerged accept whose host is offline is stale; a merged one never is", () => {
+    assert.equal(need(mk("requested", 1, false)).kind, "stale");
+    assert.equal(need(mk("merging", 1, false)).kind, "stale");
+    assert.equal(need(mk("merging", 90, true)), null);
+    assert.equal(need({ ...mk("merged", 90, false), merged: { commit: "abc" } }), null);
+  });
+});

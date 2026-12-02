@@ -1754,6 +1754,22 @@
       ${f.said ? `<blockquote class="said"><span class="hint">What the agent said last:</span> ${esc(f.said)}</blockquote>` : ""}
       ${f.next ? `<p><b>What you can do:</b> ${esc(f.next)}</p>` : ""}</section>`;
   }
+  /** An Accept is stale when the host has not merged it within ACCEPT_STALE_MIN minutes, or its host is offline. A fresh one with a live host never is. */
+  const ACCEPT_STALE_MIN = 15;
+  function acceptAge(a) {
+    const ms = Date.now() - Date.parse((a && a.ts) || "");
+    return Number.isFinite(ms) && ms >= 0 ? Math.floor(ms / 60000) : null;
+  }
+  const acceptBranch = (t) => (t.accept && t.accept.branch) || t.branch || "";
+  const acceptAgeText = (m) => (m === null ? "" : m < 1 ? "under 1 min" : m < 180 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} days`);
+  function acceptStale(t) {
+    const a = t.accept;
+    if (!a || a.decision !== "accept" || a.merge_state === "merged" || t.merged) return null;
+    const m = acceptAge(a);
+    const offline = t.branch_host_online === false;
+    const old = a.merge_state === "requested" && m !== null && m > ACCEPT_STALE_MIN;
+    return old || offline ? { offline, minutes: m, age: acceptAgeText(m) } : null;
+  }
   function needsYou(t, all, notes) {
     if (t.status === "completed" || t.doer_state === "done" || t.merged) return null;
     // The Chair's own jobs (her sweep's Scribe and Elder Witch rounds, ids ch…): she retries, re-asks or holds the task
@@ -1777,8 +1793,12 @@
       return { kind: "held", label: "Needs you · Merge held", why: `The merge was held: ${short(acc.merge_reason || "the host did not say why", 150)}. Request changes so the Dev reworks it.`, accept: false };
     }
     if (acc && (acc.merge_state === "requested" || acc.merge_state === "merging")) {
-      if (t.branch_host_online !== false) return null; // accepted: its host is merging
-      return { kind: "offline", label: "Needs you · Host offline", why: "Accepted, but the host that holds the branch is offline: it merges when it is back. Start that host.", accept: false };
+      const st = acceptStale(t);
+      if (!st) return null; // accepted: its host is merging
+      const why = st.offline
+        ? `Accepted ${st.age ? st.age + " ago" : "earlier"}, but the host that holds the branch is offline: it merges when it is back. Start that host.${acceptBranch(t) ? ` Branch: ${acceptBranch(t)}.` : ""}`
+        : `Accepted ${st.age} ago and ${acceptBranch(t) || "the branch"} is not merged yet. Check that its host is running and merging.`;
+      return { kind: "stale", label: st.offline ? "Needs you · Host offline" : "Needs you · Accept is stale", branch: acceptBranch(t), age: st.age, why, accept: false };
     }
     const held = notes.filter((n) => n.task === t.ref && n.kind === "question" && /holds .* for a person/i.test(n.note || "")).pop();
     const reviews = all.filter((x) => x.review_of === t.ref);
@@ -2045,7 +2065,8 @@
       return out;
     }
     if (isAccept && a.merge_state !== "held") {
-      fact("requested", `<span class="badge working">Accepted</span> <span class="hint">by ${esc(a.by || "someone")}: the host that holds the branch merges it once it merges cleanly and <code>make verify</code> passes on the result</span>`);
+      const st = acceptStale(t), when = acceptAgeText(acceptAge(a));
+      fact("requested", `<span class="badge working">Accepted</span> <span class="hint">by ${esc(a.by || "someone")}${when ? ` ${esc(when)} ago` : ""}${acceptBranch(t) ? ` on <code>${esc(acceptBranch(t))}</code>` : ""}: the host that holds the branch merges it once it merges cleanly and <code>make verify</code> passes on the result</span>${st ? ` <span class="badge warn">Stale</span>` : ""}`);
       return out;
     }
     const asking = state.changesFor === t.ref;
@@ -3687,7 +3708,7 @@
   window.addEventListener("hashchange", onRoute);
   document.addEventListener("visibilitychange", () => { if (!document.hidden && state.token) { loadFleet(); if (state.route.view === "session") loadSession().then(() => render({ keepScroll: true })); } });
 
-  window.__coven = { flowState, boardColumns, reviewLanes, wallNotes, seedChatHtml }; // read-only handles for the tests
+  window.__coven = { flowState, needsYou, acceptLine, ACCEPT_STALE_MIN, boardColumns, reviewLanes, wallNotes, seedChatHtml }; // read-only handles for the tests
   start();
 })();
 </script>
