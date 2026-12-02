@@ -68,8 +68,17 @@ def test_a_long_answer_to_a_witch_still_fits_with_its_label(root, monkeypatch):
     monkeypatch.setattr(council, "superseded", lambda *a: False)
     council.answer_one(root, msg(1, to="red-team"), {"messages": []}, runner=lambda *a: ("Word. " * 200, None))
     text, role = sent_text[0]
-    assert role == "chair" and text.startswith("The council, on behalf of Black Hat Witch — Red Team: ")
+    assert role == "chair" and text.startswith("Council, on Black Hat Witch — Red Team's behalf: ")
     assert len(text) <= council.board.MAX_CHAT_CHARS
+
+
+def test_an_error_reply_to_a_witch_carries_the_label_and_the_chair_role(root, monkeypatch):
+    posted = []
+    monkeypatch.setattr(council.board, "claim", lambda *a, **k: None)
+    monkeypatch.setattr(council.board, "answer", lambda _r, _id, text, role, kind="answer": posted.append((text, role, kind)) or {"payload": {"kind": kind, "message": text}})
+    monkeypatch.setattr(council, "superseded", lambda *a: False)
+    council.answer_one(root, msg(1, to="red-team"), {"messages": []}, runner=lambda *a: (None, "no answer within 300 s"))
+    assert posted == [("Council, on Black Hat Witch — Red Team's behalf: The council could not answer: no answer within 300 s.", "chair", "error")]
 
 
 def test_the_answer_is_the_runs_final_text_and_failures_are_errors():
@@ -141,7 +150,7 @@ def test_listening_answers_each_waiting_message_once_and_reports_presence(root, 
     answers = sent(root, "chat_message")
     assert [(a["payload"]["role"], a["payload"]["reply_to"], a["payload"]["persona"], a["payload"]["kind"]) for a in answers] == [
         ("council", "m1", "chair", "answer"), ("council", "m2", "chair", "error")]
-    label = f"The council, on behalf of {council.addressed_witch(chat['messages'][0])}: "
+    label = f"Council, on {council.addressed_witch(chat['messages'][0])}'s behalf: "
     assert answers[0]["payload"]["message"] == label + "Run the sqlstore tests." and "tester" not in label.lower().split()[0], \
         "an answer to a witch is the council's, with a code-added label naming her"
     assert answers[1]["payload"]["message"] == "The council could not answer: no answer within 300 s."
