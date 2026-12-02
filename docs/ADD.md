@@ -219,7 +219,12 @@ sequenceDiagram
 The Chair replies with one JSON object `{answer, jobs}`; the host validates it (≤ 6 jobs, known
 witches, never the Dev or the Chair). When no host runs the Chair, the listener (`coven council
 listen`) answers instead; when a host's Chair answers while the listener thinks, the listener stays
-quiet (one voice per message). Inspect witches on a chat request or a council job work in a
+quiet (one voice per message).
+
+**Who answers a message addressed to a witch.** Only a person's `do` addressed to a witch (never the Dev) is run by a
+host: `execute_request` runs her real agent (her own tools and trust kind) and the answer is hers. Every other kind
+(ask, idea, suggestion) is answered by the listener, or by the Chair on a host: the answer is the council's, read-only,
+labelled as given on her behalf, never as her own run. Inspect witches on a chat request or a council job work in a
 throw-away checkout that carries the working copy's uncommitted changes, so "review what I have"
 reviews what the person has.
 
