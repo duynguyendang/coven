@@ -153,6 +153,7 @@ growing at 50 MB (`COVEN_CAPTURE_MAX_MB`). Unknown triggers appear in `coven log
 | `coven flow new <spec>#<task> \| --next` | Claim the task on the board and mint a flow (`--no-claim` to work alone) |
 | `coven flow status [flow_id]` | Where each flow is: steps, the gate waiting for you, rounds, guard verdict |
 | `coven flow-stats [--json]` | Read-only report from the local event log, per task: rejections, rework loops, time from branch to first review verdict |
+| `coven audit-stuck [--json]` | Read-only: for each started but unfinished board task, print a class (`needs-work`, `done-merged`, `superseded`, `obsolete`, `unknown`) and its evidence (task id, branch, commit, a later merged task on the same paths). It reads the board, `tasks.md` and git here and the `origin/` refs already fetched. A task whose branch lives only on another host prints `unknown` and the host to run it on. It makes no cancel call and writes nothing |
 | `coven flow lint` | Check `.kiro/agents/*.json` and the flow recipe (calls `kiro-cli agent validate` when installed) |
 | `coven flow run-step <verify\|guard\|close>` | A model-free flow step; Kiro runs it from the recipe, reading stdin |
 
