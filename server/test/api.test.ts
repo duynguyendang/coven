@@ -409,3 +409,41 @@ test("/v1/stats gives null memory figures where the runtime has no process.memor
     assert.deepEqual([body.heap_used_mb, body.rss_mb, body.events_count], [null, null, 0]);
   } finally { (globalThis as any).process = real; }
 });
+
+describe("hand-merge of an accepted branch that no branch_report lists", () => {
+  const H = "h_0000beef";
+  test("refused when fresh with its host online or merged; allowed when stale; the accept is unchanged", async () => {
+    const t = fresh();
+    const task = `hm#${counter}`, branch = `coven/hm-${counter}`;
+    const act = () => postJson(s.base, "/v1/board/branch", { project_id: "coven", branch, action: "merge", author: "duy" }, auth());
+    const accepts = () => (s.store as any).board.accepts.get("coven");
+    await send(t.run, [ev(t.run, t.id(1), "host_online", { member: "wsl", payload: { agents: ["elf"], slots: 1, running: [], host_id: H } })]);
+    await send(t.run, [ev(t.run, t.id(2), "task_status", { payload: { task, state: "submitted", agent: "green-witch", branch, branch_host: H, host_id: H } })]);
+    assert.equal((await act()).status, 409, "no accept yet");
+    const made = await postJson(s.base, "/v1/board/accept", { project_id: "coven", task, decision: "accept", author: "duy" }, auth());
+    assert.equal(made.status, 201);
+    const requestId = accepts().get(task).request_id;
+    assert.equal((await act()).status, 409, "requested under 15 minutes with its host online");
+    const before = Object.keys((s.store as any).events ? Object.fromEntries((s.store as any).events) : {}).length;
+    // stale, host online: allowed
+    accepts().get(task).ts = new Date(Date.now() - 16 * 60 * 1000).toISOString();
+    const ok = await act();
+    assert.deepEqual([ok.status, ok.body.host_id], [201, H]);
+    assert.equal(accepts().get(task).request_id, requestId, "no new task_accept");
+    assert.equal((s.store as any).events.size, before + 1, "one event: the branch_action");
+    // merging or held, fresh, host online: refused (it would race the host's merge)
+    for (const state of ["merging", "held"]) {
+      Object.assign(accepts().get(task), { merge_state: state, ts: new Date().toISOString() });
+      assert.equal((await act()).status, 409, `${state} and fresh with its host online`);
+    }
+    // merged: refused even when stale
+    accepts().get(task).ts = new Date(Date.now() - 16 * 60 * 1000).toISOString();
+    accepts().get(task).merge_state = "merged";
+    assert.equal((await act()).status, 409);
+    // fresh but its host is gone: allowed
+    Object.assign(accepts().get(task), { merge_state: "requested", ts: new Date().toISOString() });
+    (s.store as any).board.hosts.get("coven").forEach((h: any) => { if (h.host_id === H) h.last_seen = new Date(Date.now() - 3600_000).toISOString(); });
+    assert.equal((await act()).status, 201);
+    assert.equal(accepts().get(task).request_id, requestId);
+  });
+});
