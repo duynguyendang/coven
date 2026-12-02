@@ -413,6 +413,19 @@ def cmd_flow_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_audit_stuck(args: argparse.Namespace) -> int:
+    from . import board, stuck_audit
+
+    try:
+        view = board.read(_root())
+    except board.BoardError as exc:
+        print(f"coven audit-stuck: {exc}", file=sys.stderr)
+        return 1
+    rows = stuck_audit.audit(_root(), view, board.host(_root()))
+    print(json.dumps(rows) if args.json else stuck_audit.render(rows))
+    return 0
+
+
 def cmd_member(args: argparse.Namespace) -> int:
     from . import board
 
@@ -1102,6 +1115,10 @@ def build_parser() -> argparse.ArgumentParser:
     guard_parser.set_defaults(func=cmd_guard)
     gate_parser = sub.add_parser("gate", help="PreToolUse hook: with COVEN_GATE=1, block a denied tool call (exit 2)")
     gate_parser.set_defaults(func=cmd_gate)
+    audit_parser = sub.add_parser("audit-stuck", help="read-only: classify stuck board tasks (needs-work, done-merged, superseded, obsolete, unknown) with evidence; cancels nothing")
+    audit_parser.add_argument("--json", action="store_true")
+    audit_parser.set_defaults(func=cmd_audit_stuck)
+
     doctor = sub.add_parser("doctor", help="check configuration and connectivity")
     doctor.set_defaults(func=cmd_doctor)
     return parser

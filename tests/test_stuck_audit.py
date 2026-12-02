@@ -42,3 +42,73 @@ def test_always_a_known_class(a):
     assert c("x", *a) in CLASSES
     if a[0] is not True:
         assert c("x", *a) != "needs-work"
+
+
+# ---- the read-only audit
+
+import subprocess
+from pathlib import Path
+
+from coven import stuck_audit
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True, capture_output=True)
+
+
+def _repo(tmp_path: Path) -> Path:
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "a.txt").write_text("a")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-qm", "base")
+    return tmp_path
+
+
+def _task(tid, **kw):
+    return {"task_id": tid, "doer_state": "working", **kw}
+
+
+def test_audit_classes_with_evidence(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    monkeypatch.setenv("COVEN_BASE_BRANCH", "main")
+    _git(root, "branch", "coven/council-r1")  # at the base tip: merged
+    _git(root, "checkout", "-qb", "coven/council-r2")
+    (root / "b.txt").write_text("b")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "work")
+    _git(root, "checkout", "-q", "main")
+    view = {"specs": [{"spec": "council", "tasks": [
+        _task("r1"), _task("r2"), _task("r3", branch_host="other-host"), {"task_id": "r4", "doer_state": "done"}]}]}
+    rows = {r["task"]: r for r in stuck_audit.audit(root, view, "me")}
+    assert set(rows) == {"council#r1", "council#r2", "council#r3"}
+    assert rows["council#r1"]["class"] == "done-merged" and rows["council#r1"]["commit"]
+    assert rows["council#r2"]["branch"] == "coven/council-r2" and rows["council#r2"]["class"] == "unknown"
+    assert rows["council#r3"]["class"] == "unknown" and "other-host" in rows["council#r3"]["next"]
+    assert "council#r1  done-merged" in stuck_audit.render(list(rows.values()))
+
+
+def test_audit_superseded_by_merged_task_on_same_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("COVEN_BASE_BRANCH", "main")
+    root = _repo(tmp_path)
+    _git(root, "checkout", "-qb", "coven/council-r2")
+    (root / "c.txt").write_text("c")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "work")
+    _git(root, "checkout", "-q", "main")
+    view = {"specs": [{"spec": "council", "tasks": [
+        _task("r2", paths=["src/x.py"]),
+        {"task_id": "r1", "doer_state": "done", "paths": ["src/x.py"], "merged": {"commit": "abc123"}}]}]}
+    (row,) = stuck_audit.audit(root, view, "me")
+    assert row["class"] == "superseded" and row["later_merged"] == {"task": "council#r1", "commit": "abc123"}
+
+
+def test_audit_makes_no_board_write(tmp_path, monkeypatch):
+    from coven import board
+
+    root = _repo(tmp_path)
+    monkeypatch.setattr(board, "_call", lambda *a, **k: (_ for _ in ()).throw(AssertionError("board call")))
+    assert stuck_audit.audit(root, {"specs": [{"spec": "council", "tasks": [_task("r9")]}]}, "me")[0]["class"] == "unknown"
+
+
+def test_no_stuck_tasks():
+    assert stuck_audit.render([]) == "no stuck tasks"
