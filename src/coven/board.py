@@ -238,6 +238,8 @@ def read(root: Path) -> dict:
     status, body = _call(root, "GET", f"/v1/board?project_id={urllib.request.quote(project)}")
     if status != 200:
         raise BoardError(f"board unavailable ({status}): {body.get('error') or body}", status, body)
+    if isinstance(body, dict) and not isinstance(body.get("notes"), list):
+        body["notes"] = []  # the Chair reads its earlier marks from the notes
     return body
 
 

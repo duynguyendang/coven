@@ -221,6 +221,7 @@ class Dispatcher:
         self.done: set[str] = set()  # refs already held or replaced
         self.requeues: dict[str, int] = {}  # ref -> times the Chair queued it again after a transient failure
         self.answered: dict[str, list[str]] = {}  # ref -> the questions a full round (Scribe, then Elder Witch) answered
+        self._primed = False  # the first act() reads the Chair's earlier marks from the board's notes
         self._load()
 
     def ask(self, ref: str, text: str):
@@ -298,7 +299,22 @@ class Dispatcher:
         self.create(job, title[:100], agent, detail[:380])
         return job
 
+    def _prime(self, view: dict, now) -> None:
+        """A new Dispatcher starts with no memory: its first sweep would repeat what the Chair already said. Read the marks on the
+        Chair's notes in the view and treat each finding whose mark matches as seen. Nothing is cleared by a Retry: an identical
+        question stays quiet here, and the same-question rule in `_scribe` holds the Scribe case."""
+        if self._primed:
+            return
+        self._primed = True
+        said = set()
+        for n in view.get("notes") or []:
+            if isinstance(n, dict) and (n.get("agent") == "grey-witch" or n.get("role") == "chair"):
+                said.update(marks(n.get("note") or n.get("text") or ""))
+        if said:
+            self.seen.update(f["key"] for f in sweep(view, now, set()) if mark(f["key"]) in said)
+
     def act(self, view: dict, now) -> list[dict]:
+        self._prime(view, now)
         tasks = {f"{sp.get('spec')}#{t.get('task_id')}": t for sp in view.get("specs") or [] for t in sp.get("tasks") or []}
         parents = {str(t.get("parent")) for t in tasks.values() if t.get("parent")}
         for ref in list(self.done):  # a person sent a held task back (Retry): the Chair looks at it again, with new rounds

@@ -425,3 +425,42 @@ def test_mark_stays_inside_the_cap_and_changes_with_the_fact():
     assert len(long) == 400 and chair.marks(long) == [chair.mark("k1")]
     assert chair.stamp("x", "k1") != chair.stamp("x", "k2")
     assert chair.stamp("x", None) == "x"
+
+
+def test_new_dispatcher_skips_findings_the_chair_already_marked():
+    view = board({"task_id": "3", "doer_state": "needs_clarification", "doer_detail": "do you want it faster or safer?"})
+    first = Fx()
+    first.d.act(view, NOW)
+    assert len(first.asked) == 1
+    mark = chair.marks(first.asked[0][1])
+    assert mark
+    view["notes"] = [{"agent": "grey-witch", "note": first.asked[0][1]}]
+    fresh = Fx()  # a new holder with an empty memory
+    assert fresh.d.act(view, NOW) == [] and fresh.asked == [] and fresh.jobs == []
+
+
+def test_new_dispatcher_still_reports_a_changed_finding_and_ignores_other_authors():
+    view = board({"task_id": "3", "doer_state": "needs_clarification", "doer_detail": "do you want it faster or safer?"})
+    first = Fx()
+    first.d.act(view, NOW)
+    text = first.asked[0][1]
+    view["notes"] = [{"agent": "green-witch", "note": text}]  # not the Chair's note
+    other = Fx()
+    other.d.act(view, NOW)
+    assert len(other.asked) == 1
+    view["notes"] = [{"agent": "grey-witch", "note": text}]
+    view["specs"][0]["tasks"][0]["doer_detail"] = "another question?"  # a changed fact has a new mark
+    changed = Fx()
+    changed.d.act(view, NOW)
+    assert len(changed.asked) + len(changed.jobs) == 1  # reported again (to the Scribe or a person)
+
+
+def test_priming_happens_once():
+    view = board({"task_id": "3", "doer_state": "needs_clarification", "doer_detail": "do you want it faster or safer?"})
+    first = Fx()
+    first.d.act(view, NOW)
+    fresh = Fx()
+    fresh.d.act(board(), NOW)  # first act: no notes, nothing seeded
+    view["notes"] = [{"agent": "grey-witch", "note": first.asked[0][1]}]
+    fresh.d.act(view, NOW)  # later notes do not seed
+    assert len(fresh.asked) == 1
