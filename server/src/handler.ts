@@ -514,7 +514,9 @@ export function createHandler(options: HandlerOptions): Handler {
       const payload = { task: optionalString(body, "task") ?? "", state: "queued", detail: `queued again by ${(optionalString(body, "author") ?? "someone").slice(0, 40)}` };
       const problems = validateEvent({ event_id: "x", project_id: projectId, run_id: "x", type: "task_status", ts: now(), payload });
       if (problems.length) throw validation("task", problems.join("; "));
+      if (store.board.retryBlocked(projectId, payload.task)) throw new HttpError(409, "this task is working; only an orphaned one with two or more takeovers can be retried");
       const event = await store.postWebStatus(projectId, redactEvent({ payload }).payload);
+      store.board.clearTakeovers(projectId, payload.task);
       return json(201, { event_id: event.event_id });
     }
 

@@ -787,6 +787,20 @@ export class Board {
     return { orphaned: true, since };
   }
 
+  /** Retry of a task whose state is `working`: allowed only when it is orphaned with at least two takeovers. */
+  retryBlocked(projectId: string, ref: string, at = new Date().toISOString()): boolean {
+    const doing = this.statuses.get(projectId)?.get(ref);
+    if (doing?.state !== "working") return false;
+    const held = this.active(projectId, at).some((c) => `${c.spec}#${c.task_id}` === ref);
+    return !(this.orphan(projectId, ref, doing, held, at).orphaned && (this.newest.get(projectId)?.get(ref)?.takeovers ?? 0) >= 2);
+  }
+
+  /** A person's retry starts the task's takeover count again. */
+  clearTakeovers(projectId: string, ref: string): void {
+    const top = this.newest.get(projectId)?.get(ref);
+    if (top) top.takeovers = 0;
+  }
+
   /** Whether the host with this id announced itself within the last few minutes. */
   hostOnline(projectId: string, hostId: string, at = new Date().toISOString()): boolean {
     const cutoff = new Date(Date.parse(at) - LISTENER_ONLINE_SECONDS * 1000).toISOString();
