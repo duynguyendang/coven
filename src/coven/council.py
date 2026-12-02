@@ -147,10 +147,19 @@ GUIDE = {
 }
 
 
+def addressed_witch(message: dict) -> str | None:
+    """The label of the witch a message is addressed to, or None when it goes to the Chair (or to no one)."""
+    to = message.get("to")
+    return PERSONAS[to] if to in PERSONAS and to != "chair" else None
+
+
 def prompt_for(root: Path, message: dict, chat: dict, notes: list[dict] | None = None) -> str:
     """The request for one message: the role, the person's words, the task and some context."""
-    role = message.get("to") if message.get("to") in PERSONAS else "chair"
-    lines = [f"Speak as `{role}` ({PERSONAS[role]}).", GUIDE.get(message.get("kind"), GUIDE["ask"]), ""]
+    witch = addressed_witch(message)
+    voice = ("You answer as the council, never in a witch's name."
+             if witch is None else
+             f"The person addressed {witch}. The council answers on behalf of that witch, as the council, never in her name.")
+    lines = [voice, GUIDE.get(message.get("kind"), GUIDE["ask"]), ""]
     lines.append(f"The person ({message.get('author') or 'someone'}) wrote, as {message.get('kind') or 'ask'}:")
     lines.append(f"<<<{str(message.get('message', ''))[:MAX_REQUEST_CHARS]}>>>")
     task_ref = message.get("task")
