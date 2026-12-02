@@ -202,3 +202,12 @@ def test_one_voice_is_decided_by_a_claim_on_the_message(root, monkeypatch):
     assert council.listen(root, once=True, runner=lambda _r, p: ran.append(p) or ("x", None), out=lambda line: None) == []
     assert ran == [], "the Chair holds it: the listener does not even think"
     assert sent(root, "chat_message") == []
+
+
+def test_thread_ref_is_stable_and_changes_after_a_new_chat_marker():
+    messages = [msg(i) for i in range(9)]
+    assert council.thread_ref({"messages": messages}) == "thread#main"
+    assert council.thread_ref({"messages": messages[:3]}) == council.thread_ref({"messages": messages})
+    after = messages + [msg(9, kind="new")] + [msg(10)]
+    assert council.thread_ref({"messages": after}) == "thread#m9"
+    assert council.thread_ref({}) == "thread#main"
