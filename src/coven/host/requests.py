@@ -436,6 +436,7 @@ def execute_job(root: Path, task: dict, agent: str, runner: Runner = run_agent, 
             return prepared
         # nothing to annotate came of it (a question about readiness, onboarding, a plan): she answers it like any job
     path = None
+    answered = False  # an answer step reached the chat: no error may follow it
     try:
         if task.get("plan") and agent == PLANNER:
             return execute_plan(root, task, runner, source, reply, autonomous=autonomous)
@@ -456,6 +457,7 @@ def execute_job(root: Path, task: dict, agent: str, runner: Runner = run_agent, 
             raise HostError(error or "the run gave no answer")
         if reply:
             for step in steps:
+                answered = True
                 board.answer(root, reply, step, role=agent, kind="answer")
         verdict, why = verdict_of(text) if task.get("review_of") else (None, "")
         if task.get("review_of"):
@@ -470,6 +472,11 @@ def execute_job(root: Path, task: dict, agent: str, runner: Runner = run_agent, 
         reason = str(exc)[:300] if isinstance(exc, (HostError, work.WorkError)) else f"{type(exc).__name__}: {exc}"[:300]
         _note(root, f"{agents.label(agent)} could not finish {ref}: {reason}"[:400], agent, ref, kind="question", host_says=True)
         _status(root, ref, "failed", agent, reason)
+        if reply and not answered:
+            try:
+                board.answer(root, reply, f"{agents.label(agent)} could not do it: {council.plain_error(reason)}"[:400], role=agent, kind="error")
+            except Exception as exc2:  # noqa: BLE001
+                _swallowed("execute_job", exc2, ref)
         return {"action": "failed", "task": ref, "agent": agent, "error": reason}
     finally:
         if path:

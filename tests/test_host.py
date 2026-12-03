@@ -591,6 +591,41 @@ def test_a_witch_takes_a_council_job_answers_in_the_chat_and_reports_status(repo
     assert not cloud.claims, "let go when finished"
 
 
+def _one_job_view(monkeypatch):
+    view = {"notes": [], "claims": [], "specs": [{"spec": "council", "tasks": [
+        {"task_id": "rq1-1", "title": "Run the relay tests", "agent": "white-hat", "source": "evt_req1", "doer_state": None, "claimed_by": None}]}]}
+    monkeypatch.setattr(board, "read", lambda root: view)
+
+
+def test_a_council_job_that_fails_before_answering_gets_an_error_reply_in_the_chat(repo, monkeypatch):
+    cloud = FakeCloud().install(monkeypatch)
+    cloud.chat.append(human_do(None, message="who will review the code?"))
+    _one_job_view(monkeypatch)
+    runner = Runner({"white-hat": lambda cwd, prompt: (None, "the model is down")})
+    host.Host(repo, slots=1, runner=runner, only=["white-hat"]).run(once=True)
+    assert [(a[0], a[1], a[2]) for a in cloud.answers] == [("evt_req1", "white-hat", "error")]
+    assert "could not do it" in cloud.answers[0][3]
+    assert [s[1] for s in cloud.statuses if s[0] == "council#rq1-1"] == ["working", "failed"]
+
+
+def test_a_council_job_that_fails_after_posting_steps_adds_no_error_reply(repo, monkeypatch):
+    cloud = FakeCloud().install(monkeypatch)
+    cloud.chat.append(human_do(None, message="who will review the code?"))
+    _one_job_view(monkeypatch)
+    real_note = host.requests._note
+
+    def note(root, text, agent, ref, **kw):
+        if kw.get("kind") != "question":
+            raise host.HostError("note failed")
+        return real_note(root, text, agent, ref, **kw)
+
+    monkeypatch.setattr(host.requests, "_note", note)
+    runner = Runner({"white-hat": lambda cwd, prompt: ("1. fine.\n2. also fine.", None)})
+    host.Host(repo, slots=1, runner=runner, only=["white-hat"]).run(once=True)
+    assert [a[2] for a in cloud.answers] == ["answer", "answer"], "an answer is never followed by an error"
+    assert [s[1] for s in cloud.statuses if s[0] == "council#rq1-1"] == ["working", "failed"]
+
+
 def test_an_ask_to_the_council_goes_to_the_chair_who_reads_the_conversation_and_dispatches(repo, monkeypatch):
     cloud = FakeCloud().install(monkeypatch)
     cloud.chat.extend([
