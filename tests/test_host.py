@@ -238,6 +238,28 @@ def test_a_chat_origin_build_question_split_and_hold_reply_in_the_chat_once_each
     assert cloud.answers == [], "a task with no chat origin says nothing in the chat"
 
 
+def test_a_chair_question_reaches_the_chat_once_per_ask_only_for_a_chat_origin_task(repo, monkeypatch):
+    cloud = FakeCloud().install(monkeypatch)
+    h = host.Host.__new__(host.Host)
+    h.chair_held, h.root, h.autonomous, h.out = True, repo, False, lambda *_: None
+    h.clock, h._chair_dispatch, h._chair_sweep_at, h._chair_view = (lambda: 1000.0), None, None, {}
+    view = {"specs": [{"spec": "council", "tasks": [{"task_id": "r1", "source": "evt_ask"}, {"task_id": "r2"}]}]}
+
+    def sweep(ref, text):
+        monkeypatch.setattr(host.chair.Dispatcher, "act", lambda self, v, now: self.ask(ref, text) or [])
+        h._chair_sweep_at = None
+        h._chair_sweep(view)
+
+    sweep("council#r1", "council#r1 failed. Close it?")
+    assert cloud.answers == [("evt_ask", "grey-witch", "answer", "council#r1 failed. Close it?")]
+    assert [n["kind"] for n in cloud.notes] == ["question"], "the board note is still written"
+    sweep("council#r1", "council#r1 has not moved")
+    assert len(cloud.answers) == 2, "one chat reply per ask"
+    cloud.answers.clear()
+    sweep("council#r2", "council#r2 failed. Close it?")
+    assert cloud.answers == [], "a task with no chat origin gets none"
+
+
 def test_a_refused_change_gets_one_more_try_then_fails_without_losing_the_task(repo, monkeypatch):
     cloud = FakeCloud().install(monkeypatch)
     attempts = []

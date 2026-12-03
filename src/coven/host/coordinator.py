@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .. import agents, board, brief, chair, config, council, events, specmap, taskkey, work
 from .branches import _Branches
-from .build import _send_outcome, execute, stall_report
+from .build import _chat_reply, _send_outcome, execute, stall_report
 from .common import CHAIR, CHAIR_RENEW_EVERY, COUNCIL_SPEC, DEFAULT_REVIEW_LIMIT, DEFAULT_SLOTS, PRESENCE_EVERY, RUN_TIMEOUT, Runner, SA, _RUNS, _forget, _note, _status, _swallowed, _update, load
 from .git_ops import prunes_branches, remove_worktree, stop_leftover_runs
 from .intake import _Intake
@@ -82,6 +82,7 @@ class Host(_Intake, _Branches):
         self._chair_at: float | None = None
         self._chair_dispatch: chair.Dispatcher | None = None
         self._chair_sweep_at: float | None = None
+        self._chair_view: dict = {}
         self.pool = ThreadPoolExecutor(max_workers=self.slots, thread_name_prefix="coven-agent")
         self.running: dict[str, Future] = Runs()  # stamps when each run started, for the witch monitor
         self.process = f"p_{secrets.token_hex(4)}"  # this process: two hosts that share an id still tell apart
@@ -131,6 +132,9 @@ class Host(_Intake, _Branches):
 
             def ask(ref, text):
                 _note(root, text, CHAIR, ref, kind="question", host_says=True)
+                # a task that came from the chat gets the question there too, as a reply to its message; no origin, no reply
+                found = {f"{sp.get('spec')}#{t.get('task_id')}": t for sp in self._chair_view.get("specs") or [] for t in sp.get("tasks") or []}
+                _chat_reply(root, (found.get(ref) or {}).get("source"), CHAIR, text, kind="answer")
 
             def send(ref, state, detail):
                 _send_outcome(root, ref, state, CHAIR, detail=detail)
@@ -148,6 +152,7 @@ class Host(_Intake, _Branches):
                 _note(root, text, CHAIR, ref, kind="answer", host_says=True)
             self._chair_dispatch = chair.Dispatcher(create, ask, send, review, signoff if self.autonomous else None, clock=self.clock,
                                                     requeue=requeue, note=note, state_path=config.state_dir(Path(root)) / "chair.json")
+        self._chair_view = view  # the questions below look a task's chat origin up in the view of this sweep
         try:
             return self._chair_dispatch.act(view, events.now_iso())
         except Exception as exc:  # noqa: BLE001 - a sweep is a courtesy; the next one tries again
