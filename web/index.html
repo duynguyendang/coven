@@ -553,6 +553,8 @@
   .plan li { margin-bottom: 8px; overflow-wrap: anywhere; }
   .plan li code { font-size: 0.75rem; }
   .plan .decide { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .done-reason { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .done-reason .done-why { flex: 1 1 14rem; min-inline-size: 0; padding: 4px 8px; font: inherit; font-size: 0.8125rem; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-inner); }
   .plan .decide .why { flex: 1 1 14rem; min-inline-size: 0; padding: 4px 8px; }
   .card > .head { padding: 11px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
   .empty { padding: 26px 16px; color: var(--muted); font-size: 0.8125rem; }
@@ -882,7 +884,7 @@
   <div class="td-body" id="task-dialog-body"></div>
 </dialog>
 
-<!-- The admin password for people's decisions: masked, asked here instead of window.prompt(), kept for this tab only. -->
+<!-- The admin password for people's decisions: masked, asked here instead of the browser prompt, kept for this tab only. -->
 <dialog class="task-dialog admin-dialog" id="admin-dialog" aria-labelledby="admin-title" aria-describedby="admin-note">
   <form id="admin-form" autocomplete="off">
     <div class="td-head"><h2 id="admin-title">Admin password</h2></div>
@@ -1694,27 +1696,8 @@
     cols.ready.sort((a, b) => (a.waits_for ? 1 : 0) - (b.waits_for ? 1 : 0)); // what can start now comes first
     const everyTask = (b.specs || []).flatMap((spec) => spec.tasks.map((t) => ({ ...t, ref: `${spec.spec}#${t.task_id}` })));
     for (const card of [...cols.review, ...cols.failed]) card.needs = needsYou(card, everyTask, b.notes || []);
-    for (const col of Object.values(cols)) for (const card of col) { card.flow = flowState(card, everyTask, b.notes || []); card.chips = flowChips(card, everyTask); }
+    for (const col of Object.values(cols)) for (const card of col) { card.chips = flowChips(card, everyTask); }
     return cols;
-  }
-  /** Where a task stands in review, accept and merge, for any card.
-      {reviews:[{who,state}], accept, merge, actions[]}. A review's state is running, failed, pass or changes
-      (or answered, with no verdict). `accept` is null, "requested", "accepted" or "changes". `merge` is null or "merged".
-      `actions` are what a person may do now: accept, changes, retry, done. */
-  function flowState(t, all, notes) {
-    const mine = (notes || []).filter((n) => n.task === t.ref);
-    const reviews = (all || []).filter((x) => x.review_of === t.ref).map((x) => ({
-      who: x.agent || "reviewer",
-      state: x.doer_state === "failed" ? "failed" : x.doer_state !== "answered" ? "running" : (x.doer_verdict || "answered"),
-    }));
-    const held = mine.some((n) => n.kind === "question" && /holds .* for a person/i.test(n.note || ""));
-    const merged = !!t.merged || t.doer_state === "done" || t.status === "completed" || mine.some((n) => /\bmerged into\b/i.test(n.note || ""));
-    let accept = null;
-    if (t.accept) accept = t.accept.decision === "accept" ? "accepted" : t.accept.decision === "changes" ? "changes" : "requested";
-    else if (mine.some((n) => /\baccepted by\b/i.test(n.note || ""))) accept = "accepted";
-    const needs = merged ? null : needsYou(t, all || [], notes || []);
-    const actions = !needs ? [] : needs.kind === "failed" ? ["retry", "done"] : ["accept", "changes"];
-    return { reviews, accept, merge: merged ? "merged" : null, held, actions };
   }
   /** Where a task stands in review, accept and merge: [{label, tone}] for the chips on its row. */
   function flowChips(t, all) {
@@ -3206,19 +3189,28 @@
     root.querySelectorAll("details.stage-box").forEach((el) => el.addEventListener("toggle", () => { if (el.open !== (state.ui.stage !== false)) { state.ui.stage = el.open; saveUi(); } }));
     root.querySelectorAll("[data-done]").forEach((el) => el.addEventListener("click", async () => {
       if (el.dataset.claimed && !window.confirm(`${el.dataset.done} is claimed by ${el.dataset.claimed}. Mark it done anyway?`)) return;
-      // A failed task closed by hand: say why, so the board does not claim work the repo does not have.
+      const finish = async (reason) => {
+        el.disabled = true;
+        try {
+          await markDone(el.dataset.done, reason);
+          await loadBoard();
+          render({ keepScroll: true });
+        } catch (error) { el.disabled = false; quiet(error); }
+      };
+      // A failed task closed by hand: say why, in a field beside the button, so the board does not claim work the repo does not have.
       const task = boardTasks(state.board).find((t) => t.ref === el.dataset.done);
-      let reason;
-      if (task && task.doer_state === "failed") {
-        reason = (window.prompt(`${el.dataset.done} failed. Why is it done? (for example: already in main at abc1234)`) || "").trim();
-        if (!reason) return;
-      }
-      el.disabled = true;
-      try {
-        await markDone(el.dataset.done, reason);
-        await loadBoard();
-        render({ keepScroll: true });
-      } catch (error) { el.disabled = false; quiet(error); }
+      if (!(task && task.doer_state === "failed")) return finish();
+      const open = el.parentElement.querySelector(".done-reason");
+      if (open) { open.querySelector("input").focus(); return; }
+      const form = document.createElement("span");
+      form.className = "done-reason";
+      form.innerHTML = `<label class="sr" for="done-why-${esc(el.dataset.done)}">Why is it done?</label><input id="done-why-${esc(el.dataset.done)}" class="done-why" maxlength="300" placeholder="why it is done (for example: already in main at abc1234)" /><button class="act good" type="button" data-done-confirm>Confirm done</button>`;
+      el.after(form);
+      const input = form.querySelector("input");
+      const go = () => { const reason = input.value.trim(); if (reason) finish(reason); else input.focus(); };
+      form.querySelector("button").addEventListener("click", go);
+      input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); go(); } });
+      input.focus();
     }));
     root.querySelectorAll("[data-retry]").forEach((el) => el.addEventListener("click", async () => {
       el.disabled = true;
@@ -3722,7 +3714,7 @@
   window.addEventListener("hashchange", onRoute);
   document.addEventListener("visibilitychange", () => { if (!document.hidden && state.token) { loadFleet(); if (state.route.view === "session") loadSession().then(() => render({ keepScroll: true })); } });
 
-  window.__coven = { flowState, needsYou, staleMerge, acceptLine, ACCEPT_STALE_MIN, boardColumns, reviewLanes, wallNotes, seedChatHtml }; // read-only handles for the tests
+  window.__coven = { needsYou, staleMerge, acceptLine, ACCEPT_STALE_MIN, boardColumns, reviewLanes, wallNotes, seedChatHtml }; // read-only handles for the tests
   start();
 })();
 </script>
