@@ -1695,7 +1695,7 @@
     }
     cols.ready.sort((a, b) => (a.waits_for ? 1 : 0) - (b.waits_for ? 1 : 0)); // what can start now comes first
     const everyTask = (b.specs || []).flatMap((spec) => spec.tasks.map((t) => ({ ...t, ref: `${spec.spec}#${t.task_id}` })));
-    for (const card of [...cols.review, ...cols.failed]) card.needs = needsYou(card, everyTask, b.notes || []);
+    for (const card of [...cols.ready, ...cols.claimed, ...cols.review, ...cols.failed]) card.needs = needsYou(card, everyTask, b.notes || []);
     for (const col of Object.values(cols)) for (const card of col) { card.chips = flowChips(card, everyTask); }
     return cols;
   }
@@ -1754,11 +1754,19 @@
     const old = a.merge_state === "requested" && m !== null && m > ACCEPT_STALE_MIN;
     return old || offline ? { offline, minutes: m, age: acceptAgeText(m) } : null;
   }
+  const TAKEOVER_LIMIT = 2; // takeovers after which no host takes a task again; shared by hostGone and takeoverLabel
+  /** A working or submitted task whose host is gone after the takeover limit: no host takes it again. */
+  function hostGone(t) {
+    if (!t || !["working", "submitted"].includes(t.doer_state) || !t.orphaned || (t.takeovers || 0) < TAKEOVER_LIMIT) return null;
+    return { kind: "hostgone", label: "Needs you · Host gone, take over or merge by hand", why: "Two hosts lost this task. No host takes it again: take it over or merge its branch by hand." };
+  }
   function needsYou(t, all, notes) {
     if (t.status === "completed" || t.doer_state === "done" || t.merged) return null;
     // The Chair's own jobs (her sweep's Scribe and Elder Witch rounds, ids ch…): she retries, re-asks or holds the task
     // they serve, and that task is what waits for a person; the job itself is not a second thing to answer.
     if (t.spec === "council" && t.from === "grey-witch" && /^ch[0-9a-f]{10}$/.test(String(t.task_id))) return null;
+    const gone = hostGone(t);
+    if (gone) return gone;
     if (t.doer_state === "failed" && !t.claimed_by) {
       const f = t.doer_failure;
       const lead = f ? `${FAILURE_LABEL[f.cause] || f.cause}${f.summary && f.cause !== "no_change" ? `: ${short(f.summary, 110)}` : ""}. ` : (t.doer_detail ? `${short(t.doer_detail, 140)}. ` : "");
@@ -2122,7 +2130,7 @@
   /** R8.6: a task that lost its host (orphaned), or was taken over by another. Null when neither applies. */
   function takeoverLabel(t) {
     const taken = t.takeovers || 0;
-    if (t.orphaned && taken >= 2) return { kind: "twice", label: "Needs you · lost its host twice", why: "Two hosts lost this task. No host takes it again: a person decides." };
+    if (t.orphaned && taken >= TAKEOVER_LIMIT) return { kind: "twice", label: "Needs you · lost its host twice", why: "Two hosts lost this task. No host takes it again: a person decides." };
     if (t.orphaned) {
       const since = Date.parse(t.orphaned_since || "");
       const secs = (state.board && state.board.takeover_seconds) || 600;
