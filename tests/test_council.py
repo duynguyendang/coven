@@ -141,7 +141,7 @@ def test_listening_answers_each_waiting_message_once_and_reports_presence(root, 
     monkeypatch.setattr(board, "read", lambda _root: {"notes": []})
     asked = []
 
-    def runner(_root, prompt):
+    def runner(_root, prompt, ref=None):
         asked.append(prompt)
         return ("Run the sqlstore tests." if len(asked) == 1 else None, None if len(asked) == 1 else "no answer within 300 s")
 
@@ -175,7 +175,7 @@ def test_the_listener_stays_quiet_when_a_hosts_chair_answered_while_it_thought(r
     monkeypatch.setattr(board, "chat", lambda _root: chat)
     monkeypatch.setattr(board, "read", lambda _root: {"notes": []})
 
-    def runner(_root, prompt):
+    def runner(_root, prompt, ref=None):
         chat["waiting"] = []  # the Grey Witch on a host answered meanwhile
         return "My own answer.", None
 
@@ -199,7 +199,7 @@ def test_one_voice_is_decided_by_a_claim_on_the_message(root, monkeypatch):
 
     monkeypatch.setattr(board, "claim", held)
     ran = []
-    assert council.listen(root, once=True, runner=lambda _r, p: ran.append(p) or ("x", None), out=lambda line: None) == []
+    assert council.listen(root, once=True, runner=lambda _r, p, ref=None: ran.append(p) or ("x", None), out=lambda line: None) == []
     assert ran == [], "the Chair holds it: the listener does not even think"
     assert sent(root, "chat_message") == []
 
@@ -211,3 +211,26 @@ def test_thread_ref_is_stable_and_changes_after_a_new_chat_marker():
     after = messages + [msg(9, kind="new")] + [msg(10)]
     assert council.thread_ref({"messages": after}) == "thread#m9"
     assert council.thread_ref({}) == "thread#main"
+
+
+def test_a_thread_resumes_its_kiro_session(root, monkeypatch):
+    from coven import sessions
+    commands = []
+
+    class Done:
+        stdout = json.dumps({"data": {"sessionId": "s-1", "text": "Fine."}})
+
+    monkeypatch.setattr(council.subprocess, "run", lambda command, **kw: commands.append(command) or Done())
+    council.run_agent(root, "one", "thread#main")
+    assert "--resume-id" not in commands[0]
+    assert sessions.session_for(root, "thread#main", council.AGENT) == "s-1"
+    council.run_agent(root, "two", "thread#main")
+    assert commands[1][commands[1].index("--resume-id") + 1] == "s-1" and commands[1][-1] == "two"
+    council.run_agent(root, "three")
+    assert "--resume-id" not in commands[2]
+
+
+def test_answer_one_passes_the_thread_ref(root, monkeypatch):
+    seen = []
+    council.answer_one(root, msg(1), {"messages": []}, runner=lambda r, p, ref=None: seen.append(ref) or ("ok", None))
+    assert seen == ["thread#main"]
