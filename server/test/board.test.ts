@@ -749,6 +749,15 @@ describe("several hosts (spec multi-host)", () => {
       m = (await board(s.base)).monitor;
       assert.ok(!m.runs.some((r: Json) => r.process === "p_0000bbbb"));
       assert.ok(!m.runs.find((r: Json) => r.ref === chatRef).duplicate, "one run left on it: no longer a duplicate");
+      // closed tasks hide their runs: a person's done, a doer's replaced; a task with a fresh `working` status stays
+      await send(s.base, [online("p_0000ffff", [{ ref: "s#5", agent: "elf", started_at: at(60) }, { ref: "s#6", agent: "elf", started_at: at(60) }, { ref: "s#7", agent: "elf", started_at: at(60) }, { ref: "s#8", agent: "elf", started_at: at(60) }, { ref: "s#9", agent: "elf", started_at: at(60) }], 0, "wsl")], "wsl");
+      await send(s.base, [ev("spec_artifact_updated", { artifact: "tasks", spec: "s", total: 2, done: 1, in_progress: 0, queued: 0, optional: 0,
+        tasks: [{ task_id: "8", title: "open", status: "not_started" }, { task_id: "9", title: "ticked", status: "completed" }] })]);
+      for (const task of ["s#5", "s#7"]) assert.equal((await postJson(s.base, "/v1/board/done", { project_id: "shop", task, author: "duy" }, auth())).status, 201);
+      await send(s.base, [ev("task_status", { task: "s#6", state: "replaced", agent: "elf" })]);
+      await send(s.base, [ev("task_status", { task: "s#8", state: "working", agent: "elf" })]);
+      m = (await board(s.base)).monitor;
+      assert.deepEqual(m.runs.filter((r: Json) => r.process === "p_0000ffff").map((r: Json) => r.ref), ["s#8"], "the closed tasks' runs (done, replaced, completed with no status) are hidden; s#8 is working and stays");
       const bad = await send(s.base, [ev("host_online", { agents: [], slots: 1, process: "nope", runs: [{ ref: "x" }] })]);
       assert.equal(bad.body.accepted, 0, "a bad process id or run is refused");
     } finally { await s.close(); }
@@ -899,6 +908,38 @@ describe("retry (FR-H9)", () => {
       assert.equal(r.status, 201);
       const t = (await getJson(s.base, "/v1/board?project_id=shop")).body.specs.find((x: Json) => x.spec === "s").tasks[0];
       assert.deepEqual([t.doer_state, t.doer_detail], ["queued", "queued again by duy"]);
+    } finally { await s.close(); }
+  });
+});
+
+describe("retry of a working task", () => {
+  const seed = async (base: string, hosts: string[]) => {
+    const old = (n: number) => new Date(Date.now() - 7200_000 + n * 1000).toISOString();
+    const events: Json[] = [{ event_id: "evt_rw0", project_id: "shop", run_id: "member_wsl-1", type: "spec_artifact_updated", ts: old(0), source: "coven-cli", member: "wsl-1", payload: { spec: "s", tasks: [{ task_id: "1", title: "x" }] } }];
+    hosts.forEach((h, i) => events.push({ event_id: `evt_rw${i + 1}`, project_id: "shop", run_id: "member_wsl-1", type: "task_status", ts: old(i + 1), source: "coven-cli", member: h,
+      payload: { task: "s#1", state: "working", agent: "green-witch", attempt_id: `0123456789abcdef.${i + 1}` } }));
+    await postJson(base, "/v1/events", { project_id: "shop", run_id: "member_wsl-1", events }, auth());
+    return async () => (await getJson(base, "/v1/board?project_id=shop")).body.specs.find((x: Json) => x.spec === "s").tasks[0];
+  };
+
+  test("a working task that is not orphaned with two takeovers is refused", async () => {
+    const s = await startServer();
+    try {
+      const view = await seed(s.base, ["a", "b"]);
+      assert.equal((await postJson(s.base, "/v1/board/retry", { project_id: "shop", task: "s#1", author: "duy" }, auth())).status, 409);
+      assert.equal((await view()).doer_state, "working");
+    } finally { await s.close(); }
+  });
+
+  test("an orphaned working task with two takeovers is queued and its count cleared", async () => {
+    const s = await startServer();
+    try {
+      const view = await seed(s.base, ["a", "b", "a"]);
+      const before = await view();
+      assert.deepEqual([before.orphaned, before.takeovers], [true, 2]);
+      assert.equal((await postJson(s.base, "/v1/board/retry", { project_id: "shop", task: "s#1", author: "duy" }, auth())).status, 201);
+      const after = await view();
+      assert.deepEqual([after.doer_state, after.takeovers, after.orphaned], ["queued", 0, false]);
     } finally { await s.close(); }
   });
 });

@@ -79,6 +79,9 @@ export type Subscriber = (message: Json) => boolean;
 
 export const CHAIR_LEASE_SECONDS = 120;
 
+/** An accepted branch's merge request this old, with no progress, may be merged by hand. */
+const HAND_MERGE_STALE_MS = 15 * 60 * 1000;
+
 export class MemoryStore {
   events = new Map<string, Json>();
   runs = new Map<string, Json>();
@@ -654,8 +657,16 @@ export class MemoryStore {
 
   /** A person merges or discards a branch a host listed as unmerged work (a `branch_action`, from the web). Null when no host lists it. */
   async postWebBranchAction(projectId: string, branch: string, action: string, author: string): Promise<Json | null> {
-    const listed = this.board.unmergedOf(projectId).find((b: Json) => b.branch === branch);
-    if (!listed) return null;
+    let listed: Json | undefined = this.board.unmergedOf(projectId).find((b: Json) => b.branch === branch);
+    if (!listed) {
+      // No branch_report lists it: a person's accepted branch that is stuck may be merged by hand, only when its request is stale.
+      // Only a branch_action is written; the task_accept (and its request_id) stays as it was.
+      const acc = [...(this.board.accepts.get(projectId)?.values() ?? [])].find((a: Json) => a.accepted && a.branch === branch);
+      if (!acc || acc.merge_state === "merged") return null;
+      const fresh = Date.now() - Date.parse(acc.ts || "") < HAND_MERGE_STALE_MS;
+      if (fresh && this.board.hostOnline(projectId, acc.host_id)) return null;
+      listed = acc;
+    }
     const event = this.boardEvent(projectId, "branch_action", undefined, { branch, host_id: listed.host_id, action, author }, "web");
     await this.ingest(projectId, event.run_id, [event]);
     this.publish({ kind: "board", project_id: projectId });

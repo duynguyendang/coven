@@ -400,3 +400,67 @@ def test_a_scribe_job_that_is_not_about_annotations_is_answered_not_failed(repo,
     assert len(prompts) == 2, "the prepare run proposed nothing usable; the second run answers the job"
     assert "Check task readiness" in prompts[1]
     assert [st for st in cloud.statuses if st[1] == "failed"] == []
+
+
+def test_mark_depends_on_the_key_only():
+    assert chair.mark("failed|s#1|x") == chair.mark("failed|s#1|x")
+    assert len(chair.mark("a")) == 12 and chair.mark("a") != chair.mark("b")
+    assert chair.marks(f"hello [chair:{chair.mark('a')}]") == [chair.mark("a")]
+    assert chair.marks("none") == []
+
+
+def test_every_ask_review_and_note_ends_with_its_finding_mark():
+    fx = Fx()
+    view = board({"task_id": "4", "doer_state": "failed", "doer_failure": {"cause": "no_change"}},
+                 {"task_id": "5"}, {"task_id": "5.1", "parent": "s#5", "status": "completed"})
+    fx.d.act(view, NOW)
+    (ref, text), = fx.asked
+    assert ref == "s#4" and len(text) <= 400 and text.endswith("]")
+    assert chair.marks(text) == [chair.mark(next(k for k in fx.d.seen if k.startswith("failed|s#4")))]
+    assert fx.reviewed == ["s#5"]
+
+
+def test_mark_stays_inside_the_cap_and_changes_with_the_fact():
+    long = chair.stamp("x" * 900, "k1")
+    assert len(long) == 400 and chair.marks(long) == [chair.mark("k1")]
+    assert chair.stamp("x", "k1") != chair.stamp("x", "k2")
+    assert chair.stamp("x", None) == "x"
+
+
+def test_new_dispatcher_skips_findings_the_chair_already_marked():
+    view = board({"task_id": "3", "doer_state": "needs_clarification", "doer_detail": "do you want it faster or safer?"})
+    first = Fx()
+    first.d.act(view, NOW)
+    assert len(first.asked) == 1
+    mark = chair.marks(first.asked[0][1])
+    assert mark
+    view["notes"] = [{"agent": "grey-witch", "note": first.asked[0][1]}]
+    fresh = Fx()  # a new holder with an empty memory
+    assert fresh.d.act(view, NOW) == [] and fresh.asked == [] and fresh.jobs == []
+
+
+def test_new_dispatcher_still_reports_a_changed_finding_and_ignores_other_authors():
+    view = board({"task_id": "3", "doer_state": "needs_clarification", "doer_detail": "do you want it faster or safer?"})
+    first = Fx()
+    first.d.act(view, NOW)
+    text = first.asked[0][1]
+    view["notes"] = [{"agent": "green-witch", "note": text}]  # not the Chair's note
+    other = Fx()
+    other.d.act(view, NOW)
+    assert len(other.asked) == 1
+    view["notes"] = [{"agent": "grey-witch", "note": text}]
+    view["specs"][0]["tasks"][0]["doer_detail"] = "another question?"  # a changed fact has a new mark
+    changed = Fx()
+    changed.d.act(view, NOW)
+    assert len(changed.asked) + len(changed.jobs) == 1  # reported again (to the Scribe or a person)
+
+
+def test_priming_happens_once():
+    view = board({"task_id": "3", "doer_state": "needs_clarification", "doer_detail": "do you want it faster or safer?"})
+    first = Fx()
+    first.d.act(view, NOW)
+    fresh = Fx()
+    fresh.d.act(board(), NOW)  # first act: no notes, nothing seeded
+    view["notes"] = [{"agent": "grey-witch", "note": first.asked[0][1]}]
+    fresh.d.act(view, NOW)  # later notes do not seed
+    assert len(fresh.asked) == 1

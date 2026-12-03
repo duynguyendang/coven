@@ -6,6 +6,7 @@ those facts change (a new key), and an unchanged board yields nothing the second
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 import os
@@ -24,7 +25,7 @@ _reported: set[str] = set()
 
 
 def forget() -> None:
-    """Report everything again (a new Chair holder starts with no memory)."""
+    """Report everything again (a new Chair holder starts empty; only Scribe rounds come back from the board)."""
     _reported.clear()
 
 
@@ -42,6 +43,29 @@ def _time(value) -> datetime | None:
 
 def _closed(task: dict) -> bool:
     return task.get("status") == "completed" or task.get("doer_state") in DONE
+
+
+MARK = re.compile(r"\[chair:([0-9a-f]{12})\]")
+TEXT_CAP = 400
+
+
+def mark(key: str) -> str:
+    """The finding mark: 12 hex of a hash of the finding key alone (no time), so the same finding always has the same mark.
+    A key holds the board facts (kind, task, status...), so a changed fact gives a new mark."""
+    return hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:12]
+
+
+def marks(text: str) -> list[str]:
+    """The finding marks a text carries, in order."""
+    return MARK.findall(str(text or ""))
+
+
+def stamp(text: str, key: str | None) -> str:
+    """`text` ending in '[chair:<mark>]', cut so the whole stays inside the 400-character cap. No key: unchanged."""
+    if not key:
+        return text
+    tail = f" [chair:{mark(key)}]"
+    return MARK.sub("", text).rstrip()[:TEXT_CAP - len(tail)] + tail
 
 
 def _finding(kind: str, ref: str, why: str, *facts) -> dict:
@@ -163,7 +187,7 @@ def board_rounds(tasks: dict, ref: str, since: datetime | None) -> int:
 
 
 class Dispatcher:
-    """Turns findings into jobs for the right witch, within a model budget. Holds its own memory: make a new one on gaining the lease.
+    """Turns findings into jobs for the right witch, within a model budget. Holds its own memory: make a new one on gaining the lease; a new holder does not read the old holder's file.
 
     The caller supplies the effects, so this module needs no network of its own:
     `create(job_id, title, agent, detail)` makes a council job (one model run); `ask(ref, text)` puts a question to a person;
@@ -173,13 +197,16 @@ class Dispatcher:
     Dev's next prompt shows (as untrusted text). It never sends `done` itself.
 
     Every way out of a stopped task ends in `requeue`, `held` or a question to a person: a task is never left with no next step.
-    With `state_path`, the memory survives a restart of the host and a change of lease holder."""
+    With `state_path`, the memory survives a restart of the host. It is per host (chair.json is not shared), so a new lease holder starts empty. Only the Scribe round count comes back from the board (`board_rounds`)."""
 
     def __init__(self, create: Callable, ask: Callable, send: Callable, review: Callable, signoff: Callable | None = None,
                  per_hour: int | None = None, clock: Callable[[], float] = time.time, requeue: Callable | None = None,
                  note: Callable | None = None, state_path: Path | None = None):
-        self.create, self.ask, self.send, self.review, self.signoff = create, ask, send, review, signoff
-        self.requeue, self.note = requeue, note
+        self._key: str | None = None  # the finding being handled: its mark ends every ask, note and review text
+        self.create, self.send, self.signoff = create, send, signoff
+        self._ask, self._review, self._note = ask, review, note
+        self.requeue = requeue
+        self.note = self._stamped_note if note else None
         self._tasks: dict[str, dict] = {}  # the board's tasks in this pass
         self._now: datetime | None = None
         self.restarted: dict[str, str] = {}  # ref -> when a person's Retry restarted its rounds (ISO)
@@ -194,7 +221,17 @@ class Dispatcher:
         self.done: set[str] = set()  # refs already held or replaced
         self.requeues: dict[str, int] = {}  # ref -> times the Chair queued it again after a transient failure
         self.answered: dict[str, list[str]] = {}  # ref -> the questions a full round (Scribe, then Elder Witch) answered
+        self._primed = False  # the first act() reads the Chair's earlier marks from the board's notes
         self._load()
+
+    def ask(self, ref: str, text: str):
+        return self._ask(ref, stamp(text, self._key))
+
+    def review(self, ref: str, why: str):
+        return self._review(ref, stamp(why, self._key))
+
+    def _stamped_note(self, ref: str, text: str):
+        return self._note(ref, stamp(text, self._key))
 
     # -- memory
 
@@ -262,7 +299,22 @@ class Dispatcher:
         self.create(job, title[:100], agent, detail[:380])
         return job
 
+    def _prime(self, view: dict, now) -> None:
+        """A new Dispatcher starts with no memory: its first sweep would repeat what the Chair already said. Read the marks on the
+        Chair's notes in the view and treat each finding whose mark matches as seen. Nothing is cleared by a Retry: an identical
+        question stays quiet here, and the same-question rule in `_scribe` holds the Scribe case."""
+        if self._primed:
+            return
+        self._primed = True
+        said = set()
+        for n in view.get("notes") or []:
+            if isinstance(n, dict) and (n.get("agent") == "grey-witch" or n.get("role") == "chair"):
+                said.update(marks(n.get("note") or n.get("text") or ""))
+        if said:
+            self.seen.update(f["key"] for f in sweep(view, now, set()) if mark(f["key"]) in said)
+
     def act(self, view: dict, now) -> list[dict]:
+        self._prime(view, now)
         tasks = {f"{sp.get('spec')}#{t.get('task_id')}": t for sp in view.get("specs") or [] for t in sp.get("tasks") or []}
         parents = {str(t.get("parent")) for t in tasks.values() if t.get("parent")}
         for ref in list(self.done):  # a person sent a held task back (Retry): the Chair looks at it again, with new rounds
@@ -295,6 +347,7 @@ class Dispatcher:
             if t.get("doer_state") in ("answered", "done") or t.get("status") == "completed":
                 elder = str(t.get("doer_detail") or "")[:200]
                 del self.checking[ref]
+                self._key = "|".join(["answer", ref, str(info.get("kind")), str(info.get("why"))])
                 if info.get("kind") == "needs_split":
                     # Subtasks go into tasks.md, which no witch here writes: a person adds them (the task then ends as `replaced`).
                     self.ask(ref, f"The Scribe proposes subtasks for {ref}: {info.get('scribe')}. Elder Witch: {elder}. Add them to tasks.md, or Retry the task."[:400])
@@ -331,15 +384,19 @@ class Dispatcher:
                 continue
             if ref in self.done and kind in ("not_ready", "needs_split", "needs_clarification"):
                 continue
+            self._key = f["key"]
             try:
                 result = self._handle(f, tasks.get(ref) or {})
             except Exception:  # noqa: BLE001 - one failing effect must not lose this finding or the rest of the pass
                 self.seen.discard(f["key"])
                 continue
+            finally:
+                self._key = None
             if result is None:
                 self.seen.discard(f["key"])  # no budget left: the next sweep reports it again
             elif result:
                 did.append({"task": ref, **result})
+        self._key = None
         self._save()
         return did
 

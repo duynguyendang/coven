@@ -1551,6 +1551,27 @@ describe("session screen", () => {
     await go("#/");
   });
 
+  test("board: a closed task shows no RUNNING chip unless a run started after the close", async () => {
+    const tk = (id: string) => ({ task_id: id, title: `T${id}`, status: "not_started", paths: ["x/"] });
+    await send("cr", "member_cr", [
+      { ...ev("member_cr", "cr", "spec_artifact_updated", { artifact: "tasks", spec: "s", total: 2, done: 0, in_progress: 0, queued: 0, optional: 0, tasks: [tk("1"), tk("2")] }, 40), member: "cr" },
+      { ...ev("member_cr", "cr", "task_created", { task: "council#cr-a", title: "Test s#1", agent: "white-hat", review_of: "s#1", branch: "coven/s-1", expects: "review" }, 39), member: "cr" },
+      { ...ev("member_cr", "cr", "task_status", { task: "council#cr-a", state: "working", agent: "white-hat" }, 30), member: "cr" },
+      { ...ev("member_cr", "cr", "task_merged", { task: "s#1", branch: "coven/s-1", commit: "abc1234def", base: "main", reviewers: ["white-hat"], decided_by: "grey-witch" }, 20), member: "cr" },
+      { ...ev("member_cr", "cr", "task_created", { task: "council#cr-b", title: "Test s#2", agent: "black-hat", review_of: "s#2", branch: "coven/s-2", expects: "review" }, 19), member: "cr" },
+      { ...ev("member_cr", "cr", "task_status", { task: "council#cr-b", state: "working", agent: "black-hat" }, 18), member: "cr" },
+      { ...ev("member_cr", "cr", "task_merged", { task: "s#2", branch: "coven/s-2", commit: "def1234abc", base: "main", reviewers: ["black-hat"], decided_by: "grey-witch" }, 17), member: "cr" },
+      { ...ev("member_cr", "cr", "task_created", { task: "council#cr-c", title: "Rework test s#2", agent: "white-hat", review_of: "s#2", branch: "coven/s-2", expects: "review" }, 6), member: "cr" },
+      { ...ev("member_cr", "cr", "task_status", { task: "council#cr-c", state: "working", agent: "white-hat" }, 5), member: "cr" }]);
+    await go("#/board/cr", 600);
+    openColumn("done");
+    const chips = (ref: string) => (doc().querySelector(`[data-key="row-${ref}"] [data-flow-chips]`)?.textContent || "").replace(/\s+/g, " ");
+    assert.doesNotMatch(chips("s#1"), /running/, "closed, its run began before the close");
+    assert.match(chips("s#2"), /White Hat Witch running/, "a run after the close shows");
+    assert.doesNotMatch(chips("s#2"), /Black Hat Witch running/, "the old run stays hidden");
+    await go("#/");
+  });
+
   test("board: a merged task says by whom; a review row shows its verdict", async () => {
     await send("am", "member_am", [
       { ...ev("member_am", "am", "spec_artifact_updated", { artifact: "tasks", spec: "s", total: 1, done: 0, in_progress: 0, queued: 0, optional: 0, tasks: [{ task_id: "1", title: "Cart", status: "not_started", paths: ["x/"] }] }, 4), member: "am" },
@@ -2931,5 +2952,54 @@ describe("polling timers", () => {
       await wait(600);
     }
     assert.deepEqual(polls(), before, "the same polls after two re-logins, not more");
+  });
+});
+
+describe("stale Accept", () => {
+  const api = () => (dom.window as any).__coven;
+  const minsAgo = (n: number) => new Date(Date.now() - n * 60000).toISOString();
+  const mk = (state: string, mins: number, online: boolean | undefined): Json => ({ ref: "s#1", spec: "s", task_id: "1", doer_state: "submitted", branch: "coven/s-1", branch_host: "h_1",
+    branch_host_online: online, accept: { decision: "accept", by: "ana", ts: minsAgo(mins), merge_state: state } });
+  const need = (t: Json) => JSON.parse(JSON.stringify(api().needsYou(t, [], [])));
+
+  test("fresh accept on an online host is not stale", () => {
+    assert.equal(need(mk("requested", 2, true)), null);
+    assert.match(api().acceptLine(mk("requested", 2, true)).facts.join(""), /ana 2 min ago on <code>coven\/s-1<\/code>/);
+    assert.doesNotMatch(api().acceptLine(mk("requested", 2, true)).facts.join(""), /stale/);
+  });
+
+  test("an old requested accept is stale with branch, age and why", () => {
+    const n = need(mk("requested", 40, true));
+    assert.equal(n.kind, "stale");
+    assert.equal(n.branch, "coven/s-1");
+    assert.equal(n.age, "40 min");
+    assert.match(n.why, /40 min ago/);
+    assert.match(api().acceptLine(mk("requested", 40, true)).facts.join(""), /badge warn">Stale/);
+  });
+
+  test("an unmerged accept whose host is offline is stale; a merged one never is", () => {
+    assert.equal(need(mk("requested", 1, false)).kind, "stale");
+    assert.equal(need(mk("merging", 1, false)).kind, "stale");
+    assert.equal(need(mk("merging", 90, true)), null);
+    assert.equal(need({ ...mk("merged", 90, false), merged: { commit: "abc" } }), null);
+  });
+
+  test("Merge by hand shows only on the stale entry, never on a fresh Accept", () => {
+    const html = (t: Json, acts: Json[] = []) => {
+      const n = need(t);
+      return n ? (api().staleMerge({ ...t, needs: n }, new Map(acts.map((a) => [a.branch, a]))) as string) : "";
+    };
+    assert.equal(html(mk("requested", 2, true)), "", "a fresh Accept has no entry and no button");
+    assert.equal(html(mk("merging", 3, true)), "");
+    const stale = html(mk("requested", 40, true));
+    assert.match(stale, /data-branch-act="merge" data-branch="coven\/s-1"/);
+    assert.match(stale, /Merge by hand/);
+    assert.match(html(mk("requested", 1, false)), /Merge by hand/, "an offline host is stale too");
+    const queued = html(mk("requested", 40, true), [{ branch: "coven/s-1", action: "merge", state: "requested" }]);
+    assert.match(queued, /Merge queued/);
+    assert.doesNotMatch(queued, /<button/);
+    const refused = html(mk("requested", 40, true), [{ branch: "coven/s-1", action: "merge", state: "failed", detail: "merge check failed" }]);
+    assert.match(refused, /Refused: merge check failed/);
+    assert.match(refused, /Merge by hand/, "it can be asked again");
   });
 });

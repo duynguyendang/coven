@@ -706,6 +706,10 @@ export class Board {
         const t = tasks.get(r.ref);
         const status = this.statuses.get(projectId)?.get(r.ref);
         const asked = r.ref.startsWith("chat#") ? chat.get(r.ref.slice(5)) : null;
+        // A closed task (done, merged, replaced, abandoned, or completed in tasks.md with no status) with no `working`
+        // status at or after this run started is a leftover run: hide it.
+        const closed = ["done", "merged", "replaced", "abandoned"].includes(status?.state) || (!status && t?.status === "completed");
+        if (closed && !(status?.state === "working" && (status.ts || "") >= r.started_at)) continue;
         const ownStatus = status && (status.ts || "") >= r.started_at ? status : null; // a status from before this run is not its own
         const stage = !ownStatus ? "claimed" : ({ working: "running", submitted: "waiting for review", answered: "done", done: "done",
           failed: "failed", queued: "queued" } as Json)[ownStatus.state] ?? "running";
@@ -781,6 +785,20 @@ export class Board {
     const since = seen.sort().pop() || doing.ts || null;
     if (!since || Date.parse(at) - Date.parse(since) <= takeoverSeconds() * 1000) return none;
     return { orphaned: true, since };
+  }
+
+  /** Retry of a task whose state is `working`: allowed only when it is orphaned with at least two takeovers. */
+  retryBlocked(projectId: string, ref: string, at = new Date().toISOString()): boolean {
+    const doing = this.statuses.get(projectId)?.get(ref);
+    if (doing?.state !== "working") return false;
+    const held = this.active(projectId, at).some((c) => `${c.spec}#${c.task_id}` === ref);
+    return !(this.orphan(projectId, ref, doing, held, at).orphaned && (this.newest.get(projectId)?.get(ref)?.takeovers ?? 0) >= 2);
+  }
+
+  /** A person's retry starts the task's takeover count again. */
+  clearTakeovers(projectId: string, ref: string): void {
+    const top = this.newest.get(projectId)?.get(ref);
+    if (top) top.takeovers = 0;
   }
 
   /** Whether the host with this id announced itself within the last few minutes. */

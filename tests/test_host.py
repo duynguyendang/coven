@@ -1266,7 +1266,7 @@ def test_an_accept_reports_merging_before_the_merge_and_held_when_it_holds(repo,
     host.execute(repo, specmap.load(repo)["shop#1"], "green-witch", Runner({"green-witch": builds_cart}))
     seen = []
 
-    def fake_merge(root, ref, record, reviewers, decided_by="chair", author=None):
+    def fake_merge(root, ref, record, reviewers, decided_by="chair", author=None, rework=None):
         seen.append(list(sent))
         return {"action": "held", "task": ref, "why": "coven/shop-1 does not merge cleanly into main"}
 

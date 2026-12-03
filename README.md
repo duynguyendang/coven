@@ -147,12 +147,13 @@ growing at 50 MB (`COVEN_CAPTURE_MAX_MB`). Unknown triggers appear in `coven log
 | `COVEN_MODEL[_<SLUG>]`, `COVEN_EFFORT[_<SLUG>]` | Pin the model and effort of host runs: `COVEN_MODEL_GREEN_WITCH=…` for one witch (slug upper-case, `-` as `_`), `COVEN_MODEL=…` for all. The host passes `--model` / `--effort` before `--agent`; unset passes nothing |
 | `coven host agents [--roles] [--sync] [--check]` | The eleven witches; `--roles` prints what each owns, produces, hands off and never does; `--sync` writes that role table into each agent prompt and the dashboard; `--check` fails when they are out of date (the harness runs it) |
 | `coven host run` (several hosts) | Each host has an id in `.coven/host.json`; a submitted branch stays on its host; nothing pushes unless a person presses **Ask host to push** on the board |
-| `coven council listen [--once]` | Answer chat messages addressed to one witch (advice, read-only); everything when no host runs the Chair |
+| `coven council listen [--once]` | Answer chat messages addressed to one witch (advice, read-only, labelled as the council's on her behalf; only a `do` runs her real agent, on a host); everything when no host runs the Chair |
 | `coven board read \| ready \| next \| claim \| review \| release \| post \| sync` | The coven board: who holds what, take or give back a task, join a review, post a note |
 | `coven verify <spec>#<task>` | Run the task's `_Verify:_` command and record only its outcome (exit 0 pass, 1 fail, 3 no command) |
 | `coven flow new <spec>#<task> \| --next` | Claim the task on the board and mint a flow (`--no-claim` to work alone) |
 | `coven flow status [flow_id]` | Where each flow is: steps, the gate waiting for you, rounds, guard verdict |
 | `coven flow-stats [--json]` | Read-only report from the local event log, per task: rejections, rework loops, time from branch to first review verdict |
+| `coven audit-stuck [--json]` | Read-only: for each started but unfinished board task, print a class (`needs-work`, `done-merged`, `superseded`, `obsolete`, `unknown`) and its evidence (task id, branch, commit, a later merged task on the same paths). It reads the board, `tasks.md` and git here and the `origin/` refs already fetched. A task whose branch lives only on another host prints `unknown` and the host to run it on. It makes no cancel call and writes nothing |
 | `coven flow lint` | Check `.kiro/agents/*.json` and the flow recipe (calls `kiro-cli agent validate` when installed) |
 | `coven flow run-step <verify\|guard\|close>` | A model-free flow step; Kiro runs it from the recipe, reading stdin |
 
@@ -465,7 +466,7 @@ takes it (needs Kiro's cloud and a connected GitHub source provider; a rework re
 
 ```bash
 ./run-host.sh            # runs the Chair and the other witches: dispatch and work
-coven council listen     # optional: advice for messages addressed to one witch
+coven council listen     # optional: advice for messages addressed to one witch (the answer is the council's, on her behalf; only a `do` runs her real agent, on a host)
 ```
 
 Answers are at most 400 characters per message (a long answer comes as numbered steps in one

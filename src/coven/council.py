@@ -139,6 +139,16 @@ def current_chat(messages: list[dict]) -> list[dict]:
     return messages[cut + 1:]
 
 
+def thread_ref(chat: dict) -> str:
+    """The key of the current thread: "thread#<id of the last New-chat marker>", else "thread#main".
+    A New chat starts a new thread. The prefix differs from the per-message "chat#" refs."""
+    marker = None
+    for m in chat.get("messages") or []:
+        if m.get("role") == "human" and m.get("kind") == "new":
+            marker = m.get("message_id")
+    return f"thread#{marker or 'main'}"
+
+
 GUIDE = {
     "ask": "The person asks a question. Answer it.",
     "idea": "The person offers an idea. Say whether and how the council would apply it, its cost and any risk.",
@@ -416,11 +426,11 @@ def _answer_held(root: Path, message: dict, chat: dict, notes, runner, role: str
         _remember(root, message["message_id"])
         return {"message_id": message["message_id"], "role": role, "kind": "skipped", "answer": ""}
     witch = addressed_witch(message)
-    label = f"The council, on behalf of {witch}: " if witch else ""
+    label = f"Council, on {witch}'s behalf: " if witch else ""
     if text:
         event = board.answer(root, message["message_id"], label + clip(text, board.MAX_CHAT_CHARS - len(label)), role=role)
     else:
-        event = board.answer(root, message["message_id"], f"The council could not answer: {plain_error(error)}", role=role, kind="error")
+        event = board.answer(root, message["message_id"], label + f"The council could not answer: {plain_error(error)}", role=role, kind="error")
     _remember(root, message["message_id"])
     return {"message_id": message["message_id"], "role": role, "kind": event["payload"]["kind"], "answer": event["payload"]["message"]}
 
