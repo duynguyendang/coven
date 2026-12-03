@@ -21,6 +21,7 @@ import json
 import os
 import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -145,7 +146,9 @@ def held(root: Path) -> list[dict]:
 
 def _remember(root: Path, claims: list[dict]) -> None:
     target = _claims_path(root)
-    temporary = target.with_suffix(".tmp")
+    # one temporary file per writer: two threads of a host (a run and a renewal) shared one name, and the second
+    # replace() found it gone (FileNotFoundError)
+    temporary = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     temporary.write_text(json.dumps(claims, indent=2) + "\n", encoding="utf-8")
     temporary.replace(target)
 
