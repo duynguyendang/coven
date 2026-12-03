@@ -464,3 +464,29 @@ def test_priming_happens_once():
     view["notes"] = [{"agent": "grey-witch", "note": first.asked[0][1]}]
     fresh.d.act(view, NOW)  # later notes do not seed
     assert len(fresh.asked) == 1
+
+
+def test_triage_resumes_the_thread_and_a_new_chat_forgets_the_old(repo, monkeypatch):
+    from coven import board, sessions
+    from coven.host import requests as rq
+    chat = {"messages": []}
+    monkeypatch.setattr(board, "chat", lambda root: chat)
+    for name in ("answer", "task_create"):
+        monkeypatch.setattr(board, name, lambda *a, **k: None)
+    monkeypatch.setattr(rq, "design_check", lambda *a, **k: {})
+    seen = []
+
+    def runner(root, agent, prompt, env, timeout):
+        seen.append(env)
+        sessions.remember_session(root, env["COVEN_SESSION"], agent, "sid-1")
+        return "Understood.", None
+
+    msg = {"message_id": "evt_a1", "role": "human", "kind": "ask", "message": "hi", "author": "duy"}
+    rq.execute_triage(repo, msg, "h", runner, [], {})
+    assert seen[0]["COVEN_SESSION"] == "thread#main" and "COVEN_RESUME_ID" not in seen[0]
+    rq.execute_triage(repo, msg, "h", runner, [], {})
+    assert seen[1]["COVEN_RESUME_ID"] == "sid-1"
+    chat["messages"] = [{"message_id": "evt_n1", "role": "human", "kind": "new"}]
+    rq.execute_triage(repo, msg, "h", runner, [], {})
+    assert seen[2]["COVEN_SESSION"] == "thread#evt_n1" and "COVEN_RESUME_ID" not in seen[2]
+    assert sessions.session_for(repo, "thread#main", "grey-witch") is None
