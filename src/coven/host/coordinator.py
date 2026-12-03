@@ -505,7 +505,8 @@ class Host(_Intake, _Branches):
         try:
             tasks = specmap.load(self.root)
             found = board.drift(tasks, board.read(self.root))
-            if found:
+            # A merged-but-unticked task is not fixed by publishing: tasks.md is the open side. Say it, don't re-sync for it.
+            if any(not f.endswith("the board says merged, tasks.md is open") for f in found):
                 board.sync(self.root)
                 found = board.drift(tasks, board.read(self.root))
         except board.BoardError:

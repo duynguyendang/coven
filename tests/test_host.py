@@ -2407,3 +2407,45 @@ def test_chat_run_resumes_and_remembers_under_its_thread_key(tmp_path, monkeypat
     assert host.session_for(tmp_path, "chat#m1", "grey-witch") is None
     host.run_agent(tmp_path, "grey-witch", "again", {**env, "COVEN_TASK": "chat#m2"})
     assert seen[1][seen[1].index("--resume-id") + 1] == "sess-1"
+
+
+def test_converge_reports_a_hand_merged_unticked_task_once(repo, monkeypatch):
+    """A hand merge tells the board (merged) but leaves tasks.md open: `_converge` says so once per change and writes nothing to main."""
+    tasks = specmap.load(repo)
+    view = snapshot_view(tasks, "shop")
+    view["specs"][0]["tasks"][0]["merged"] = True
+    monkeypatch.setattr(board, "read", lambda root: view)
+    monkeypatch.setattr(board, "sync", lambda root, force=False: [])
+    head = git(repo, "rev-parse", "HEAD").strip()
+    said = []
+    h = host.Host(repo, slots=1, runner=Runner({}), only=["nobody"], out=said.append)
+    first = h._converge()
+    h._converge()
+    lines = [m for m in said if "the board says merged, tasks.md is open" in m]
+    assert first and len(lines) == 1, "told once, not every tick"
+    view["specs"][0]["tasks"][0]["merged"] = False
+    h._converge()
+    view["specs"][0]["tasks"][0]["merged"] = True
+    h._converge()
+    assert len([m for m in said if "the board says merged" in m]) == 2, "told again after the drift changed"
+    assert git(repo, "rev-parse", "HEAD").strip() == head and not git(repo, "status", "--porcelain").strip()
+
+
+def test_tick_tells_the_board_of_a_hand_merge_before_converging(repo, monkeypatch):
+    FakeCloud().install(monkeypatch)
+    order = []
+    h = host.Host(repo, slots=1, runner=Runner({}), only=["nobody"])
+    monkeypatch.setattr(h, "_merged_already", lambda view: order.append("merged") or [])
+    monkeypatch.setattr(h, "_converge", lambda: order.append("converge") or [])
+    h.tick()
+    assert order == ["merged", "converge"]
+
+
+def test_converge_does_not_publish_again_for_a_merged_unticked_task_alone(repo, monkeypatch):
+    view = snapshot_view(specmap.load(repo), "shop")
+    view["specs"][0]["tasks"][0]["merged"] = True
+    synced = []
+    monkeypatch.setattr(board, "read", lambda root: view)
+    monkeypatch.setattr(board, "sync", lambda root, force=False: synced.append(1) or [])
+    h = host.Host(repo, slots=1, runner=Runner({}), only=["nobody"], out=lambda m: None)
+    assert h._converge() and synced == [], "publishing cannot tick tasks.md; the host only reports it"
