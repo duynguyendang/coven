@@ -223,6 +223,7 @@ from .build import (
     _not_done,
     _send_outcome,
     _settle_empty,
+    _chat_reply,
     _settle_outcome,
     _timed,
 )
