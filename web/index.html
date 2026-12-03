@@ -1760,6 +1760,17 @@
     if (!t || !["working", "submitted"].includes(t.doer_state) || !t.orphaned || (t.takeovers || 0) < TAKEOVER_LIMIT) return null;
     return { kind: "hostgone", label: "Needs you · Host gone, take over or merge by hand", why: "Two hosts lost this task. No host takes it again: take it over or merge its branch by hand." };
   }
+  /** What a host-gone card offers: Retry always; Accept and Discard only for a submitted task whose branch a host holds (never a working one). */
+  function hostGoneActions(t) {
+    const r = esc(t.ref), b = t.branch || (t.accept && t.accept.branch) || "";
+    const submitted = t.doer_state === "submitted" && !!t.branch_host && t.status !== "completed";
+    const accept = submitted && !(t.accept && t.accept.decision === "accept" && t.accept.merge_state !== "held");
+    return [
+      `<button class="act good" type="button" data-retry="${r}" data-key="gone-retry-${r}" title="Put it back on the board for the next host">${icon("undo")}<span>Retry</span></button>`,
+      accept ? `<button class="act good" type="button" data-accept="${r}" data-key="gone-accept-${r}">${icon("check")}<span>Accept and merge</span></button>` : "",
+      submitted && b ? `<button class="act quiet" type="button" data-branch-act="discard" data-branch="${esc(b)}" data-key="gone-discard-${r}">${icon("undo")}<span>Discard</span></button>` : "",
+    ].filter(Boolean);
+  }
   function needsYou(t, all, notes) {
     if (t.status === "completed" || t.doer_state === "done" || t.merged) return null;
     // The Chair's own jobs (her sweep's Scribe and Elder Witch rounds, ids ch…): she retries, re-asks or holds the task
@@ -1960,7 +1971,7 @@
   }
   /** Everything that waits for a person, in one place at the top: what it is, why, and the button that answers it. */
   function waitingForYou(cols) {
-    const items = [...cols.review, ...cols.failed].filter((t) => t.needs);
+    const items = [...cols.ready, ...cols.claimed, ...cols.review, ...cols.failed].filter((t) => t.needs && (t.needs.kind === "hostgone" || !cols.ready.includes(t) && !cols.claimed.includes(t)));
     // A finished task's branch that still holds commits not in the base: Merge and clean (the host merges, checks, deletes it).
     const accepting = new Set(boardTasks(state.board).filter((t) => t.accept && t.accept.decision === "accept" && ["requested", "merging"].includes(t.accept.merge_state)).map((t) => t.ref));
     const discarding = new Set(boardTasks(state.board).filter((t) => t.accept && t.accept.decision === "discard" && t.accept.state === "requested").map((t) => t.ref));
@@ -1987,7 +1998,7 @@
     const row = (t) => `<li class="need-row" data-key="need-${esc(t.ref)}"><div class="need-what"><button class="link mono" type="button" data-task-open="${esc(t.ref)}" data-key="need-open-${esc(t.ref)}"
         command="show-modal" commandfor="task-dialog" aria-haspopup="dialog">${esc(t.ref)}</button> <span class="tt">${esc(short(t.title || "", 70))}</span>
         <div class="hint">${codeSpans(t.needs.why)}</div></div>
-      <div class="need-act">${t.needs.accept ? `<button class="act good" type="button" data-accept="${esc(t.ref)}" data-key="need-accept-${esc(t.ref)}">${icon("check")}<span>Accept and merge</span></button>` : ""}${staleMerge(t, acts)}${t.needs.kind === "paths" ? `<button class="act good" type="button" data-allow-paths="${esc(t.ref)}" data-key="need-paths-${esc(t.ref)}">${icon("check")}<span>Allow these paths</span></button>` : ""}
+      <div class="need-act">${t.needs.accept ? `<button class="act good" type="button" data-accept="${esc(t.ref)}" data-key="need-accept-${esc(t.ref)}">${icon("check")}<span>Accept and merge</span></button>` : ""}${t.needs.kind === "hostgone" ? hostGoneActions(t).join("") : ""}${staleMerge(t, acts)}${t.needs.kind === "paths" ? `<button class="act good" type="button" data-allow-paths="${esc(t.ref)}" data-key="need-paths-${esc(t.ref)}">${icon("check")}<span>Allow these paths</span></button>` : ""}
         <button class="act quiet" type="button" data-task-open="${esc(t.ref)}" data-key="need-view-${esc(t.ref)}" command="show-modal" commandfor="task-dialog" aria-haspopup="dialog"><span>${t.needs.accept ? "Review" : "Open"}</span></button></div></li>`;
     return `<section class="needs" aria-label="Waiting for you"><h2>Waiting for you <span class="hint">· ${plural(items.length + work.length, "task")}</span></h2><ul class="need-list">${items.map(row).join("")}${work.join("")}</ul></section>`;
   }
@@ -2263,7 +2274,13 @@
   function actionsHtml(t, need) {
     const parts = [dispatchLine(t, need), acceptLine(t), pushLine(t)];
     const facts = parts.flatMap((x) => x.facts), buttons = parts.flatMap((x) => x.buttons);
+    const gone = !!(t.needs && t.needs.kind === "hostgone");
     const retry = t.doer_state === "failed" && !t.claimed_by && t.status !== "completed";
+    if (gone) {
+      // acceptLine already offers Accept for a submitted branch; add only what it lacks
+      const have = buttons.join("");
+      for (const b of hostGoneActions(t)) if (!(b.includes("data-accept=") && have.includes("data-accept="))) buttons.push(b);
+    }
     if (retry) facts.push(`<span class="hint">Retry: the next host that runs ${esc(agentName(t.agent || "green-witch"))} takes it again.</span>`);
     if (retry) buttons.push(`<button class="act good" type="button" data-retry="${esc(t.ref)}" data-key="retry-${esc(t.ref)}" title="The next host that runs ${esc(agentName(t.agent || "green-witch"))} takes it again">${icon("undo")}<span>Retry</span></button>`);
     if (!isDoneTask(t)) {
