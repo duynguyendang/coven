@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from ..sessions import SESSIONS_FILE, SESSION_DAYS, _sessions, forget_sessions, remember_session, session_for  # noqa: F401  (re-exported)
 from .. import agents, board, config, consult, council, redact, work
 from .common import HostError, PROGRESS_CHARS, PROGRESS_EVERY, RUN_TIMEOUT, Runner, _LOCK, _note, _status, pinned
 from .git_ops import prepare_worktree, remove_worktree
@@ -59,59 +60,6 @@ TRANSIENT_CLI = re.compile(r"timed? ?out|throttl|rate.?limit|too many requests|e
 
 
 RESUME_GONE = re.compile(r"(?:session|conversation)[^.]{0,40}(?:not found|does not exist|unknown|invalid)|no (?:such )?(?:session|conversation)", re.I)
-
-
-SESSIONS_FILE = "sessions.json"
-
-
-SESSION_DAYS = 7         # a witch's session for a task is resumed for this long after its last run
-
-
-def _sessions(root: Path) -> dict:
-    try:
-        data = json.loads((config.state_dir(root) / SESSIONS_FILE).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def session_for(root: Path, ref: str, agent: str) -> str | None:
-    """The Kiro session of `agent`'s last run on `ref`, to resume (the witch remembers the task across runs and restarts)."""
-    seen = _sessions(root).get(f"{ref}|{agent}") or {}
-    if not seen.get("id") or time.time() - float(seen.get("at") or 0) > SESSION_DAYS * 86400:
-        return None
-    return str(seen["id"])
-
-
-def remember_session(root: Path, ref: str, agent: str, sid: str | None) -> None:
-    """Keep the run's session for the next run of this witch on this task. A file of its own: Retry forgets the record, not this."""
-    if not sid or not ref or ref.startswith("chat#"):
-        return
-    with _LOCK:
-        data = _sessions(root)
-        data[f"{ref}|{agent}"] = {"id": sid, "at": time.time()}
-        cutoff = time.time() - SESSION_DAYS * 86400
-        data = {k: v for k, v in data.items() if float((v or {}).get("at") or 0) >= cutoff}
-        path = config.state_dir(root) / SESSIONS_FILE
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_suffix(".tmp")
-            temporary.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
-            temporary.replace(path)
-        except OSError:
-            pass
-
-
-def forget_sessions(root: Path, ref: str) -> None:
-    """A finished task's sessions are not resumed again."""
-    with _LOCK:
-        data = _sessions(root)
-        keep = {k: v for k, v in data.items() if not k.startswith(f"{ref}|")}
-        if keep != data:
-            try:
-                (config.state_dir(root) / SESSIONS_FILE).write_text(json.dumps(keep, indent=1) + "\n", encoding="utf-8")
-            except OSError:
-                pass
 
 
 def _did_something(stream: str) -> bool:
