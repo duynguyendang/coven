@@ -81,7 +81,14 @@ def run_agent(cwd: Path, agent: str, prompt: str, env: dict, timeout: int = RUN_
     resume = resume_id(env)
     run_env = {**os.environ, **env}
     run_env.pop("COVEN_RESUME_ID", None)  # kiro-cli does not read it; the flag carries the session
+    run_env.pop("COVEN_THREAD", None)
     ref, root = env.get("COVEN_TASK"), env.get("COVEN_ROOT")
+    # A chat run (`chat#<id>`) keeps no session of its own; the host may name the chat's thread (`thread#<id>`) in
+    # COVEN_THREAD, and the witch then resumes and remembers her session under that key.
+    thread = (env.get("COVEN_THREAD") or "").strip()
+    key = thread if thread.startswith("thread#") and ref and ref.startswith("chat#") else ref
+    if key and root and not resume and key != ref:
+        resume = session_for(Path(root), key, agent)
     on_step = None
     if ref and root and not ref.startswith("chat#"):
         def on_step(line: str) -> None:
@@ -97,7 +104,7 @@ def run_agent(cwd: Path, agent: str, prompt: str, env: dict, timeout: int = RUN_
         except subprocess.TimeoutExpired:
             return None, f"no result within {timeout} s"
         if ref and root:
-            remember_session(Path(root), ref, agent, council.session_id(out))
+            remember_session(Path(root), key, agent, council.session_id(out))
         text, error = council.final_text(out)
         if text or not error:
             return text, error
