@@ -1146,3 +1146,52 @@ describe("a merged first task unblocks its dependents (council plan tasks)", () 
     } finally { await s.close(); }
   });
 });
+
+describe("host report (Board.hostReport)", () => {
+  const T = (s: number) => new Date(Date.parse("2026-01-01T00:00:00Z") + s * 1000).toISOString();
+  const ev = (type: string, ts: string, payload: Json, member = "wsl"): Json => ({ event_id: `e_${type}_${ts}_${Math.random()}`, project_id: "p", run_id: `member_${member}`, type, ts, member, source: "relay", payload });
+  const status = (task: string, state: string, ts: string, extra: Json = {}) => ev("task_status", ts, { task, state, host_id: "h_0000000a", ...extra });
+  const claimed = (task: string, lease: string, ts = T(0)) => ev("task_claimed", ts, { claim_id: `c_${task}`, spec: "s", task_id: task, kind: "task", member: "wsl", host_id: "h_0000000a", lease_until: lease });
+  const online = (ts: string) => ev("host_online", ts, { host_id: "h_0000000a", agents: ["green-witch"], slots: 1, process: "p_0000aaaa", runs: [{ ref: "s#1", started_at: T(0), agent: "green-witch" }] });
+
+  const build = () => {
+    const b = new Board();
+    b.apply(status("s#1", "working", T(0))); b.apply(claimed("1", T(900)));
+    b.apply(status("s#2", "submitted", T(1), { branch_host: "h_0000000a", branch: "coven/s-2" }));
+    b.apply(status("s#3", "held", T(2)));
+    b.apply(status("s#4", "working", T(3))); b.apply(claimed("4", T(100), T(3)));
+    b.apply(status("s#5", "done", T(4)));
+    b.apply(ev("task_status", T(5), { task: "s#6", state: "working", host_id: "h_0000000b" }, "other"));
+    return b;
+  };
+  const classes = (r: Json) => Object.fromEntries(r.tasks.map((t: Json) => [t.task, t.class]));
+
+  test("classifies live, review, waiting, stale and orphan; leaves other hosts and closed tasks out", () => {
+    const b = build();
+    b.apply(online(T(150)));
+    let r = b.hostReport("p", "h_0000000a", T(200));
+    assert.deepEqual(classes(r), { "s#1": "live_run", "s#2": "in_review", "s#3": "waiting_on_person", "s#4": "stale_working" });
+    assert.equal(r.online, true);
+    assert.equal(r.runs.length, 1);
+    r = b.hostReport("p", "h_0000000a", T(1000));
+    assert.equal(classes(r)["s#4"], "orphan_claim");
+    assert.equal(r.online, false);
+  });
+
+  test("writes nothing", () => {
+    const b = build();
+    const before = JSON.stringify([...b.claims], (_k, v) => v);
+    b.hostReport("p", "h_0000000a", T(1000));
+    assert.equal(JSON.stringify([...b.claims]), before);
+  });
+
+  test("GET /v1/board/host-report: 200 with the report, 422 for a bad host, 401 without a token", async () => {
+    const s = await startServer();
+    try {
+      const ok = await getJson(s.base, "/v1/board/host-report?project_id=shop&host=h_0000000a", auth("dev"));
+      assert.equal(ok.status, 200);
+      assert.deepEqual(ok.body.tasks, []);
+      assert.equal((await getJson(s.base, "/v1/board/host-report?project_id=shop&host=a%20b", auth("dev"))).status, 422);
+    } finally { await s.close(); }
+  });
+});

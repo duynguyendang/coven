@@ -795,6 +795,38 @@ export class Board {
     return { orphaned: true, since };
   }
 
+  /**
+   * A read-only report of what one host (its host_id or its member name) holds: one row per task tied to it, by its
+   * status's host, its branch host, or a claim it holds. `class` is one of: live_run (working, active claim),
+   * in_review (submitted), waiting_on_person (failed, held, needs_clarification, needs_split), stale_working
+   * (working, no active claim, host still heard), orphan_claim (working with an expired lease and no word from the
+   * host's processes for LISTENER_ONLINE_SECONDS). Other tasks (done, queued...) are not listed. Writes nothing.
+   */
+  hostReport(projectId: string, hostId: string, at = new Date().toISOString()): Json {
+    const mine = (x: Json | undefined): boolean => !!x && (x.host_id === hostId || x.member === hostId || x.host === hostId);
+    const cutoff = new Date(Date.parse(at) - LISTENER_ONLINE_SECONDS * 1000).toISOString();
+    const heard = [...(this.hosts.get(projectId)?.values() ?? []), ...(this.processes.get(projectId)?.values() ?? [])]
+      .filter((h) => mine(h) && (h.last_seen || "") >= cutoff);
+    const claims = [...this.claims.values()].filter((c) => c.project_id === projectId && c.kind === "task" && !c.released_at && mine(c));
+    const tasks: Json[] = [];
+    for (const [ref, st] of this.statuses.get(projectId) ?? []) {
+      const own = claims.filter((c) => `${c.spec}#${c.task_id}` === ref);
+      if (!(mine(st) || st.branch_host === hostId || own.length)) continue;
+      const live = own.some((c) => (c.lease_until || "") > at);
+      let cls: string | null = null;
+      if (st.state === "working") cls = live ? "live_run" : (own.length && heard.length === 0 ? "orphan_claim" : "stale_working");
+      else if (st.state === "submitted") cls = "in_review";
+      else if (["failed", "held", "needs_clarification", "needs_split"].includes(st.state)) cls = "waiting_on_person";
+      if (!cls) continue;
+      tasks.push({ task: ref, class: cls, state: st.state, agent: st.agent ?? null, since: st.ts ?? null,
+        lease_until: own.map((c) => c.lease_until).sort().pop() ?? null });
+    }
+    tasks.sort((a, b) => (a.task < b.task ? -1 : a.task > b.task ? 1 : 0));
+    const runs = [...(this.processes.get(projectId)?.values() ?? [])].filter(mine).flatMap((p) =>
+      p.runs.map((r: Json) => ({ ref: r.ref, agent: r.agent, started_at: r.started_at, process: p.process, process_last_seen: p.last_seen })));
+    return { project_id: projectId, host: hostId, at, online: heard.length > 0, tasks, runs };
+  }
+
   /** Retry of a task whose state is `working`: allowed only when it is orphaned with at least two takeovers. */
   retryBlocked(projectId: string, ref: string, at = new Date().toISOString()): boolean {
     const doing = this.statuses.get(projectId)?.get(ref);
