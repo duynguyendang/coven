@@ -2648,7 +2648,10 @@
     // a first-time visitor to an empty chat sees an example exchange (drawn only, never in state.chat or sent) until she first sends
     // never above hidden history: after_new=1 hides earlier chats, so c.earlier / state.chatEarlier mean the chat is not really empty
     const showSeed = !real.length && !c.earlier && !state.chatEarlier && !localStorage.getItem("coven_chat_seen");
-    const thread = (more ? `<div class="chat-more">${more}</div>` : "") + (real.length
+    const CHAT_LIMIT = 300; // the cloud keeps the last 300 messages of a project's chat (MAX_CHAT, server/src/board.ts)
+    const limitNote = (c.messages || []).length + (c.earlier || 0) >= CHAT_LIMIT
+      ? `<p class="hint chat-limit" role="note" data-key="chat-limit">The chat keeps the last ${CHAT_LIMIT} messages. Older messages are dropped as new ones arrive.</p>` : "";
+    const thread = limitNote + (more ? `<div class="chat-more">${more}</div>` : "") + (real.length
       ? `<ol class="chat" aria-label="Conversation" aria-live="polite">${groups.slice(-state.chatShown).map((m) => chatMessage(m, byId, waiting, ctx)).join("")}</ol>`
       : showSeed ? `<ol class="chat seed-chat" aria-label="Example conversation, not a real task">${seedChatHtml()}</ol>`
       : voice("The council is gathered and quiet.", "Say what you want: a question, an idea, or work to do. The Chair answers and hands the work to the witches.", "grey-witch", true));
