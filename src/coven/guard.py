@@ -20,6 +20,7 @@ Standard library only.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path, PurePosixPath
@@ -87,6 +88,15 @@ def _paths(tool_input: Any) -> list[str]:
 
 def _deny(reason: str) -> dict[str, str]:
     return {"decision": "deny", "reason": reason}
+
+
+def declared_paths() -> list[str]:
+    """The task's `_Paths:_` a host's build run puts in COVEN_PATHS (a JSON list); [] when unset or malformed."""
+    try:
+        declared = json.loads(os.environ.get("COVEN_PATHS") or "[]")
+    except ValueError:
+        return []
+    return [str(x) for x in declared][:50] if isinstance(declared, list) else []
 
 
 def decide(payload: Any, root: str | os.PathLike[str], declared: list[str] | None = None) -> dict[str, str] | None:
