@@ -2014,8 +2014,11 @@ describe("session screen", () => {
       return real(url, init);
     };
     try {
-      (card().querySelector("[data-done]") as HTMLButtonElement).click();
-      await wait(50);
+      // a live update may redraw the card between the click and the check: click again on the fresh card
+      for (let i = 0; i < 10 && !card().querySelector(".done-reason input"); i++) {
+        (card().querySelector("[data-done]") as HTMLButtonElement).click();
+        await wait(50);
+      }
       const input = card().querySelector(".done-reason input") as HTMLInputElement;
       const confirm = card().querySelector(".done-reason [data-done-confirm]") as HTMLButtonElement;
       assert.ok(input && confirm, "a field and a confirm button appear beside Mark done");
@@ -2596,6 +2599,22 @@ describe("chat example exchange: when it shows, when it never does, what it neve
     assert.equal(dom.window.localStorage.getItem(SEEN), null);
   });
 
+  test("the example names no real task, and a button shows it again by clearing the flag", async () => {
+    dom.window.localStorage.setItem(SEEN, "1");
+    await go("#/chat/edge-again");
+    assert.equal(seedList(), null, "seen: no example");
+    const btn = doc().querySelector<HTMLElement>("[data-show-example]");
+    assert.ok(btn, "a control to show the example again");
+    btn!.click();
+    await wait(300);
+    assert.equal(dom.window.localStorage.getItem(SEEN), null, "the flag is cleared");
+    assert.equal(doc().querySelectorAll("#chat-thread .seed-chat li.msg.seed").length, 5, "the example is back");
+    assert.ok(!doc().querySelector("#chat-thread .seed-chat")!.textContent!.includes("coven-relay#14"), "no real task id");
+    assert.equal(doc().querySelector("[data-show-example]"), null, "no control while it shows");
+    dom.window.localStorage.setItem(SEEN, "1");
+    await go("#/");
+  });
+
   test("once the flag is set, an empty chat shows the quiet voice, not the example", async () => {
     dom.window.localStorage.setItem(SEEN, "1");
     await go("#/chat/edge-flagged");
@@ -2780,7 +2799,7 @@ describe("seedChatHtml", () => {
       assert.ok(l.querySelector("svg.av"), "avatar");
       assert.equal(l.querySelector(".chip")!.textContent, "example");
     }
-    assert.match(lines[1].querySelector(".body")!.textContent!, /coven-relay#14/);
+    assert.match(lines[1].querySelector(".body")!.textContent!, /example-spec#3/);
     assert.ok(!/<script|onerror=/i.test(html));
   });
 });
