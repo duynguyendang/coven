@@ -33,7 +33,14 @@ class _Intake:
             try:
                 self._claim(ref, {"spec": REQUEST_SPEC, "task_id": message["message_id"], "paths": []}, agent)
             except board.BoardError as exc:
-                if exc.status != 409:
+                body = exc.body if isinstance(exc.body, dict) else {}
+                if exc.status == 409 and str(body.get("reason") or "").startswith("chat "):
+                    # Another host's run is working or answered it (the lease moved): skip it, say so once per request and reason.
+                    said = self.__dict__.setdefault("_chat_refused", set())  # (ref, reason) already logged by this host
+                    if (ref, body["reason"]) not in said:
+                        said.add((ref, body["reason"]))
+                        self.out(f"host: request {ref} left to another host ({body['reason']})")
+                elif exc.status != 409:
                     self.out(f"host: cannot claim request {ref}: {exc}")
                 continue
             self.out(f"host: {agents.label(agent)} takes a request from {message.get('author')}: {message.get('message', '')[:60]}")
