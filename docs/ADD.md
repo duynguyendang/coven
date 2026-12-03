@@ -307,6 +307,14 @@ sequenceDiagram
   `delivery` is `requested`, `claimed`, `answered`, `failed` or `expired` (unclaimed past
   `COVEN_JOB_EXPIRY`, default 1800 s, while no online host runs its witch). The listener claims a
   message (`chat#<id>`) before it answers, so one voice per message is decided by the claim.
+- **Return path of a chat-origin task.** A task made from a chat message carries that message as its
+  origin (`source`, the job's `reply_to`). Its failures and questions also reply to the origin message, as
+  council messages in the chat, so the person sees them where they asked. An error (`kind: error`) is
+  posted only when no answer step has reached the chat for that run, so an answered request is never
+  followed by an error. A question, a proposal to split or a hold (the Dev's `NEEDS:` and `SPLIT:`) is
+  posted as `kind: answer` on the origin message, even when an earlier reply already closed that request;
+  such a reply adds to the thread and leaves the closed request closed. A task with no origin message gets
+  no reply. No new event type or field: these are ordinary `chat_message` replies (§6.2).
 
 **Who is responsible for what.** Each witch's `owns`, `produces`, `consumes`, `hands_off_to` and
 `never` are one table in `src/coven/agents.py` (`coven host agents --roles`). The agent prompts and the
