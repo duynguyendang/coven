@@ -10,7 +10,7 @@ from typing import Callable
 
 from .. import agents, board, config, taskkey, work
 from .common import CHAIR, COUNCIL_SPEC, MAX_REVIEW_ROUNDS, REVIEWERS, RUN_TIMEOUT, Runner, VERDICT, _forget, _note, _slug, _swallowed, _update, load, short_text
-from .git_ops import drop_branch, merge_check, merge_into_base, remove_worktree
+from .git_ops import check_failures, drop_branch, merge_check, merge_into_base, remove_worktree
 from .prompts import chair_prompt, review_diff
 from .runner import _env, forget_sessions
 
@@ -163,6 +163,12 @@ def settle_reviews(root: Path, ref: str, record: dict, view: dict, chat: dict, n
         if jobs and all(r["state"] == "answered" and r["verdict"] for r in review_state(view, jobs).values()):
             # the reviews ran again (the Chair's requeue or a person's Retry) and each has a verdict now: the hold is over
             record = _update(root, ref, review_hold=None, review_failed_at=None)
+    held = str(record.get("review_hold") or "")
+    if any(m in held for m in MERGE_BROKE):
+        # held before the Chair could send it back (an older host, or a person's Accept): she does it now
+        sent = merge_rework(root, ref, record, held, [], rework)
+        if sent:
+            return sent
     if record.get("review_hold"):
         return None
     if plan_waits_for(view, ref):
@@ -216,10 +222,35 @@ def settle_reviews(root: Path, ref: str, record: dict, view: dict, chat: dict, n
     decision, why = (found[-1].group(1).lower(), " ".join(found[-1].group(2).split())[:200]) if found else (None, "")
     if decision != "merge":
         return _hold(root, ref, record, f"the Chair holds it: {why or error or 'no decision given'}")
-    return merge_qualified(root, ref, record, [r.get("agent") or "" for r in reviews.values()])
+    return merge_qualified(root, ref, record, [r.get("agent") or "" for r in reviews.values()], rework=rework)
 
 
-def merge_qualified(root: Path, ref: str, record: dict, reviewers: list[str], decided_by: str = CHAIR, author: str | None = None) -> dict:
+MAX_MERGE_REWORKS = 2  # times the Chair sends a branch that broke the merge back to the Dev; then a person decides
+MERGE_BROKE = ("does not merge cleanly into", "failed on the merged tree")  # the hold reasons a rework can fix
+
+
+def merge_rework(root: Path, ref: str, record: dict, why: str, failures: list[str], rework: Callable[[str, list[dict]], None] | None) -> dict | None:
+    """The merge failed for a reason in the branch (a conflict, the project check failed on the merged tree): the Chair sends
+    it back to the Dev with what failed, at most MAX_MERGE_REWORKS times. The rework merges the base into the branch first
+    (a conflict is hers to resolve), then the reviews and the Chair's decision run again. None: not this time (a person)."""
+    tried = int(record.get("merge_reworks") or 0)
+    if rework is None or tried >= MAX_MERGE_REWORKS:
+        return None
+    named = re.search(r"see (merge-check-[\w.-]+\.log)", why)
+    if not failures and named:
+        failures = check_failures(config.coven_dir(root) / "data" / named.group(1))
+    failing = ("; failing: " + " | ".join(failures)) if failures else ""
+    message = (f"The merge into {record.get('base') or 'the base'} failed: {why}{failing}. Merge the base into your branch, "
+               "fix what breaks (keep your change), and run the project check before you finish.")[:1200]
+    _update(root, ref, merge_reworks=tried + 1, review_hold=None, review_failed_at=None)
+    _note(root, f"{agents.label(CHAIR)} sends {ref} back to the Dev ({tried + 1} of {MAX_MERGE_REWORKS}): {why}{failing}"[:400],
+          CHAIR, ref, kind="review", host_says=True)
+    rework(ref, [{"from": agents.label(CHAIR), "role": "member", "kind": "review", "message": message}])
+    return {"action": "rework", "task": ref, "why": f"the merge failed ({why}); the Dev reworks it ({tried + 1} of {MAX_MERGE_REWORKS})"}
+
+
+def merge_qualified(root: Path, ref: str, record: dict, reviewers: list[str], decided_by: str = CHAIR, author: str | None = None,
+                    rework: Callable[[str, list[dict]], None] | None = None) -> dict:
     """Merge the branch into the base in a throw-away checkout, run the project check there, push the base. Never force.
 
     Decided by the Chair (auto-merge) or by a person's Accept (`decided_by` "person", `author`): the checks are the same."""
@@ -229,6 +260,10 @@ def merge_qualified(root: Path, ref: str, record: dict, reviewers: list[str], de
     done = merge_into_base(root, branch, base, f"merge-{_slug({'spec': ref.split('#')[0], 'task_id': ref.split('#')[1]})}",
                            f"Merge {branch} ({ref}): {passed}; merged by {who}", f"merge-check-{ref.replace('#', '-')}.log")
     if not done["ok"]:
+        if done.get("kind") in ("conflict", "check_failed"):
+            sent = merge_rework(root, ref, record, done["why"], done.get("failures") or [], rework)
+            if sent:
+                return sent
         return _hold(root, ref, record, done["why"])
     sha, remote, local = done["commit"], done["pushed"], done["local"]
     # Clean up: the task's worktree and branch, here and on origin.

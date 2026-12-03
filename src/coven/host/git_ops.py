@@ -10,7 +10,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from .. import config, specmap, work
+from .. import config, redact, specmap, work
 from .common import HostError, _forget, _slug, load, worktree_dir
 
 
@@ -368,6 +368,27 @@ def _worktrees(root: Path) -> dict[str, list[str]]:
     return out
 
 
+_FAILURE_LINE = re.compile(r"^\s*(FAILED |not ok |E\s{2,}\S|Error:|error:|AssertionError|.*\berror TS\d+)")
+
+
+def check_failures(log: Path, limit: int = 6) -> list[str]:
+    """The first failing lines of a project check's log (pytest FAILED/E lines, node:test `not ok`, tsc errors), short and
+    redacted: what the Dev needs to fix a branch that broke the merged tree. Empty when the log says nothing recognisable."""
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    found: list[str] = []
+    for line in lines:
+        if _FAILURE_LINE.match(line) and "# coven cloud: unhandled error" not in line:
+            text = redact.redact_text(" ".join(line.split()))[:160]
+            if text not in found:
+                found.append(text)
+        if len(found) >= limit:
+            break
+    return found
+
+
 def merge_into_base(root: Path, branch: str, base: str, checkout: str, message: str, log_name: str) -> dict:
     """The merge itself, for a task or a prep branch: `--no-ff` in a throw-away checkout of the base (origin's when there is
     one), the project check (`COVEN_MERGE_CHECK`) on the merged tree, a push of the base (never forced), and the working copy
@@ -392,7 +413,7 @@ def merge_into_base(root: Path, branch: str, base: str, checkout: str, message: 
         merged = subprocess.run(["git", "merge", "--no-ff", "--no-edit", "-m", message, branch], cwd=path, capture_output=True, text=True, check=False)
         if merged.returncode != 0:
             subprocess.run(["git", "merge", "--abort"], cwd=path, capture_output=True, check=False)
-            return {"ok": False, "why": f"{branch} does not merge cleanly into {base}"}
+            return {"ok": False, "kind": "conflict", "why": f"{branch} does not merge cleanly into {base}"}
         link_dependencies(root, path)  # the check needs the installed tools (tsc), which a fresh worktree lacks
         log = config.coven_dir(root) / "data" / log_name
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -403,7 +424,8 @@ def merge_into_base(root: Path, branch: str, base: str, checkout: str, message: 
         except subprocess.TimeoutExpired:
             passed = False
         if not passed:
-            return {"ok": False, "why": f"`{check_command}` failed on the merged tree; see {log.name}"}
+            return {"ok": False, "kind": "check_failed", "why": f"`{check_command}` failed on the merged tree; see {log.name}",
+                    "failures": check_failures(log)}
         sha = work._git(path, "rev-parse", "HEAD")
         if remote:
             pushed = work.git_run(root, "push", config.remote(root), f"{sha}:refs/heads/{base}", timeout=work.GIT_NETWORK_TIMEOUT)

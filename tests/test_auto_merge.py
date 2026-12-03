@@ -116,9 +116,34 @@ def test_a_failing_project_check_on_the_merged_tree_pushes_nothing(repo, origin,
     monkeypatch.setenv("COVEN_MERGE_CHECK", "false")
     before = git(origin, "rev-parse", "main")
     record = submitted(repo, cloud)
-    result, _ = settle(repo, record, board_with(record, ["pass", "pass", "pass"]), Runner({"grey-witch": MERGE}))
-    assert result["action"] == "held" and "failed on the merged tree" in result["why"]
+    for n in (1, 2):  # the Chair sends it back to the Dev twice, with what failed
+        result, reworked = settle(repo, host.load(repo)["shop#1"], board_with(record, ["pass", "pass", "pass"]), Runner({"grey-witch": MERGE}))
+        assert result["action"] == "rework" and "failed on the merged tree" in result["why"], result
+        assert reworked and "Merge the base into your branch" in reworked[0][1][0]["message"]
+        assert host.load(repo)["shop#1"]["merge_reworks"] == n
+    result, reworked = settle(repo, host.load(repo)["shop#1"], board_with(record, ["pass", "pass", "pass"]), Runner({"grey-witch": MERGE}))
+    assert result["action"] == "held" and "failed on the merged tree" in result["why"] and not reworked, "then a person decides"
     assert git(origin, "rev-parse", "main") == before and git(repo, "branch", "--list", "coven/shop-1")
+
+
+def test_a_merge_held_before_this_host_could_send_it_back_is_reworked_with_the_failing_lines(repo, monkeypatch):
+    cloud = FakeCloud().install(monkeypatch)
+    record = submitted(repo, cloud)
+    log = host.config.coven_dir(repo) / "data" / "merge-check-shop-1.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("ok 1 - fine\nnot ok 70 - board: a merged task says by whom\nFAILED tests/test_x.py::test_y - assert 1 == 2\n")
+    record = host._update(repo, "shop#1", review_hold="`make verify` failed on the merged tree; see merge-check-shop-1.log")
+    result, reworked = settle(repo, record, board_with(record, ["pass", "pass", "pass"]), Runner())
+    assert result["action"] == "rework"
+    message = reworked[0][1][0]["message"]
+    assert "not ok 70 - board: a merged task says by whom" in message and "FAILED tests/test_x.py::test_y" in message
+    assert not host.load(repo)["shop#1"].get("review_hold")
+
+
+def test_check_failures_reads_pytest_node_and_tsc_lines(tmp_path):
+    log = tmp_path / "m.log"
+    log.write_text("x\nsrc/a.ts(3,1): error TS2304: Cannot find name 'y'.\n# coven cloud: unhandled error: Error: boom\nnot ok 2 - z\n")
+    assert host.check_failures(log) == ["src/a.ts(3,1): error TS2304: Cannot find name 'y'.", "not ok 2 - z"]
 
 
 def test_no_chair_on_this_host_holds_it(repo, monkeypatch):

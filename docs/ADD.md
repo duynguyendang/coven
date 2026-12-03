@@ -164,7 +164,11 @@ the branch: it holds the task for a person with the reason, once. A review job t
 waited for up to an hour while the Chair queues it again; after that the task is held, and the hold lifts by itself
 when the reviews run again and each gives a verdict (the same for a review that gave none). Chair job ids are random, so a reset round never
 reuses an old job's id. The Chair decides in the main checkout, where the branch is not checked out, so her prompt
-carries the branch's diff (stat and diff, redacted and cut, as for the Elder Witch's review):
+carries the branch's diff (stat and diff, redacted and cut, as for the Elder Witch's review). When the merge itself breaks
+(the branch does not merge cleanly, or `COVEN_MERGE_CHECK` fails on the merged tree), the Chair sends the branch back to the
+Dev with the failing lines of the check's log (pytest `FAILED`/`E`, node:test `not ok`, tsc errors; redacted), at most
+`MAX_MERGE_REWORKS` (2) times: the rework merges the base into the branch first (a conflict is the Dev's to resolve), then the
+reviews and her decision run again. A person's Accept that breaks the merge goes back the same way; after that the task is held:
 
 **Final sign-off on an autonomous host (FR-ST2, with the operator's consent).** When the cloud sets
 `COVEN_AUTONOMOUS_SIGNOFF=1` (or leaves it unset with `COVEN_AUTONOMOUS_PLANS=1`), an autonomous host closes, as

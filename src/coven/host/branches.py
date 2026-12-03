@@ -91,11 +91,15 @@ class _Branches:
                 self.out(f"host: {accept.get('by') or 'a person'} accepted {ref}: merging {record['branch']}")
                 self._accept_progress(ref, request_id, "merging")
                 try:
-                    result = merge_qualified(self.root, ref, record, passed, decided_by="person", author=accept.get("by"))
+                    tasks = specmap.load(self.root)
+                    tasks.update({r: x["plan_task"] for r, x in load(self.root).items() if x.get("plan_task")})
+                    # a task's own branch can go back to the Dev when the merge breaks; a finished task's leftover branch cannot
+                    rework = self._reworker(record, tasks, []) if ref in tasks and (load(self.root).get(ref) or {}).get("state") == "submitted" else None
+                    result = merge_qualified(self.root, ref, record, passed, decided_by="person", author=accept.get("by"), rework=rework)
                 except Exception as e:  # noqa: BLE001 - a crashed merge must not leave the accept dead
                     self._accept_progress(ref, request_id, "held", f"the merge failed: {short_text(e, 200)}")
                     raise
-                if result.get("action") == "held":
+                if result.get("action") in ("held", "rework"):
                     self._accept_progress(ref, request_id, "held", result.get("why"))
                 done.append(result)
         return done

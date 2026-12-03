@@ -102,6 +102,8 @@ from .common import (
 )
 from .git_ops import (
     CLOSED,
+    _FAILURE_LINE,
+    check_failures,
     COMMON_DEPENDENCY_DIRS,
     DEPENDENCY_DIRS,
     IN_USE,
@@ -242,6 +244,9 @@ from .scribe import (
 )
 from .reviews import (
     DECISION,
+    MAX_MERGE_REWORKS,
+    MERGE_BROKE,
+    merge_rework,
     NO_VERDICT,
     REVIEW_FAIL_WAIT,
     REVIEW_UNFINISHED,
