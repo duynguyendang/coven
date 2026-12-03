@@ -222,6 +222,22 @@ def test_the_dev_builds_in_its_own_worktree_and_the_host_commits(repo, monkeypat
     assert note["kind"] == "review-wanted" and note["agent"] == "green-witch" and "not pushed" in note["note"]
 
 
+def test_a_chat_origin_build_question_split_and_hold_reply_in_the_chat_once_each(repo, monkeypatch):
+    cloud = FakeCloud().install(monkeypatch)
+    ask = {"role": "human", "kind": "do", "message_id": "evt_ask", "message": "green witch: add totals", "ts": host.events.now_iso()}
+    for kind, body in (("needs", "which currency?"), ("split", "a; b"), ("needs", "again?"), ("needs", "once more?")):
+        cloud.answers.clear()
+        host._settle_outcome(repo, "council#r1", "green-witch", "h1", kind, body, "evt_ask")
+        assert len(cloud.answers) == 1 and cloud.answers[0][:3] == ("evt_ask", "green-witch", "answer")
+        assert body in cloud.answers[0][3] or "held after" in cloud.answers[0][3]
+    assert host.load(repo)["council#r1"]["state"] == "held"
+    reply = {"role": "council", "kind": "answer", "reply_to": "evt_ask"}
+    assert host.open_requests({"messages": [ask, reply]}) == []
+    cloud.answers.clear()
+    host._settle_outcome(repo, "council#r2", "green-witch", "h1", "needs", "which?")
+    assert cloud.answers == [], "a task with no chat origin says nothing in the chat"
+
+
 def test_a_refused_change_gets_one_more_try_then_fails_without_losing_the_task(repo, monkeypatch):
     cloud = FakeCloud().install(monkeypatch)
     attempts = []
