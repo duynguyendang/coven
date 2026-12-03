@@ -2261,3 +2261,54 @@ def test_the_start_of_a_run_reports_refused_events_without_an_import_error(repo,
     said = []
     host.Host(repo, slots=1, runner=Runner(), only=["elf"], out=said.append).run(once=True)
     assert not [s for s in said if "refused-event check skipped" in s], said
+
+
+def _lease_rules(cloud, monkeypatch):
+    """Host B's cloud: a chat claim is refused (409, `reason`) while host A's run is working or answered; a failed run never blocks."""
+    def claim(root, task, kind="task", agent=None, attempt=1, process=None):
+        ref = f"chat#{task['task_id']}"
+        for r, _agent, state, _code in reversed(cloud.chat_runs):
+            if r == ref:
+                reason = {"working": "chat run working", "answered": "chat recently answered"}.get(state)
+                if reason:
+                    raise board.BoardError("held", 409, {"reason": reason, "ref": ref, "held_agent": "grey-witch"})
+                break
+        return {"claim_id": "clm_b", "spec": task["spec"], "task_id": task["task_id"], "member": "host-b", "agent": agent}
+    monkeypatch.setattr(board, "claim", claim)
+
+
+@pytest.mark.parametrize("state", ["working", "answered"])
+def test_host_b_is_refused_a_chat_claim_after_host_as_run_and_skips_it_quietly(repo, monkeypatch, state, caplog):
+    cloud = FakeCloud().install(monkeypatch)
+    _lease_rules(cloud, monkeypatch)
+    cloud.chat.append(human_do("chair"))
+    cloud.chat_runs.append(("chat#evt_req1", "grey-witch", state, None))
+    runner = Runner()
+    lines = []
+    b = host.Host(repo, slots=1, runner=runner, only=["grey-witch"])
+    b.out = lines.append
+    for _ in range(3):
+        b.run(once=True)
+    assert runner.calls == [], "host B does not run the Chair"
+    assert not [x for x in lines if "cannot claim" in x]
+    assert len([x for x in lines if "left to another host" in x]) <= 1
+
+
+def test_a_failed_chat_run_is_retried_by_the_next_host(repo, monkeypatch):
+    cloud = FakeCloud().install(monkeypatch)
+    _lease_rules(cloud, monkeypatch)
+    cloud.chat.append(human_do("chair"))
+    cloud.chat_runs.append(("chat#evt_req1", "grey-witch", "working", None))
+    cloud.chat_runs.append(("chat#evt_req1", "grey-witch", "failed", "error"))
+    runner = Runner({"grey-witch": lambda cwd, prompt: ("no plan here", None)})
+    host.Host(repo, slots=1, runner=runner, only=["grey-witch"]).run(once=True)
+    assert [c["agent"] for c in runner.calls] == ["grey-witch"]
+
+
+def test_execute_triage_does_not_remember_the_message(repo, monkeypatch):
+    cloud = FakeCloud().install(monkeypatch)
+    seen = []
+    monkeypatch.setattr(council, "_remember", lambda root, mid: seen.append(mid))
+    message = human_do("chair")
+    host.execute_triage(repo, message, "host-b", Runner({"grey-witch": lambda cwd, prompt: ("ok", None)}))
+    assert seen == [], "only execute_request remembers an answered message"
