@@ -2311,7 +2311,8 @@ def test_host_b_is_refused_a_chat_claim_after_host_as_run_and_skips_it_quietly(r
         b.run(once=True)
     assert runner.calls == [], "host B does not run the Chair"
     assert not [x for x in lines if "cannot claim" in x]
-    assert len([x for x in lines if "left to another host" in x]) <= 1
+    assert len([x for x in lines if "left to another host" in x]) == 1, "logged once across three ticks"
+    assert not [x for x in lines if "takes a request" in x], "host B does not dispatch"
 
 
 def test_a_failed_chat_run_is_retried_by_the_next_host(repo, monkeypatch):

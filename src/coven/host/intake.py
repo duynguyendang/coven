@@ -39,7 +39,7 @@ class _Intake:
                     said = self.__dict__.setdefault("_chat_refused", set())  # (ref, reason) already logged by this host
                     if (ref, body["reason"]) not in said:
                         said.add((ref, body["reason"]))
-                        self.out(f"host: request {ref} left to another host ({body['reason']})")
+                        self.out(f"host: request {ref} left to another host, which holds or has answered it ({body['reason']})")
                 elif exc.status != 409:
                     self.out(f"host: cannot claim request {ref}: {exc}")
                 continue
