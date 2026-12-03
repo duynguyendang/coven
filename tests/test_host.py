@@ -2332,3 +2332,59 @@ def test_execute_triage_does_not_remember_the_message(repo, monkeypatch):
     message = human_do("chair")
     host.execute_triage(repo, message, "host-b", Runner({"grey-witch": lambda cwd, prompt: ("ok", None)}))
     assert seen == [], "only execute_request remembers an answered message"
+
+
+def _hand_merge_case(repo, monkeypatch, how):
+    """A branch `coven/shop-9` with one `coven: shop#9 ` commit; `how` says what was done to the base (or the branch) after."""
+    FakeCloud().install(monkeypatch)
+    said = []
+    monkeypatch.setattr(board, "task_merged", lambda root, ref, branch, commit, base, reviewers, decided_by, author=None: said.append(ref) or {})
+    git(repo, "checkout", "-q", "-b", "coven/shop-9")
+    (repo / "nine.txt").write_text("nine\n")
+    git(repo, "add", "nine.txt")
+    git(repo, "commit", "-q", "-m", "coven: shop#9 Nine")
+    git(repo, "checkout", "-q", "main")
+    how(repo)
+    h = host.Host(repo, slots=1, runner=Runner(), only=["green-witch"])
+    view = {"specs": [{"spec": "shop", "tasks": [{"task_id": "9", "doer_state": "submitted", "branch": "coven/shop-9", "branch_host": None}]}]}
+    return h._merged_already(view), said
+
+
+def _squash(repo):
+    git(repo, "merge", "--squash", "coven/shop-9")
+    git(repo, "commit", "-q", "-m", "nine, squashed")
+
+
+def _rebase(repo):
+    git(repo, "cherry-pick", "coven/shop-9")
+    git(repo, "commit", "-q", "--amend", "-m", "nine, picked")
+
+
+def _merge(repo):
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge nine", "coven/shop-9")
+
+
+@pytest.mark.parametrize("how", [_squash, _rebase, _merge])
+def test_a_hand_merge_is_found_by_tree_or_log(repo, monkeypatch, how):
+    done, said = _hand_merge_case(repo, monkeypatch, how)
+    assert done == ["shop#9"] and said == ["shop#9"]
+
+
+def test_an_unmerged_branch_is_not_said_merged(repo, monkeypatch):
+    done, said = _hand_merge_case(repo, monkeypatch, lambda r: None)
+    assert done == [] and said == []
+
+
+def test_a_branch_reset_to_the_base_is_not_said_merged(repo, monkeypatch):
+    done, said = _hand_merge_case(repo, monkeypatch, lambda r: git(r, "branch", "-f", "coven/shop-9", "main"))
+    assert done == [] and said == []
+
+
+def test_an_empty_branch_is_not_said_merged_when_the_base_moved(repo, monkeypatch):
+    def how(r):
+        git(r, "branch", "-f", "coven/shop-9", "main")
+        (r / "other.txt").write_text("o\n")
+        git(r, "add", "other.txt")
+        git(r, "commit", "-q", "-m", "other work")
+    done, said = _hand_merge_case(repo, monkeypatch, how)
+    assert done == [] and said == []
