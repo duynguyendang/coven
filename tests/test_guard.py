@@ -118,3 +118,35 @@ def test_only_denies_never_rewrites():
 
     assert "updatedInput" in guard.__doc__
     assert "rm -rf" in guard.__doc__
+
+
+def test_declared_paths_parsing(monkeypatch):
+    from coven.guard import declared_paths
+    monkeypatch.delenv("COVEN_PATHS", raising=False)
+    assert declared_paths() == []
+    monkeypatch.setenv("COVEN_PATHS", "not json")
+    assert declared_paths() == []
+    monkeypatch.setenv("COVEN_PATHS", '{"a": 1}')
+    assert declared_paths() == []
+    monkeypatch.setenv("COVEN_PATHS", '["src/a.py", 3]')
+    assert declared_paths() == ["src/a.py", "3"]
+
+
+def test_gate_denies_write_outside_declared_paths(monkeypatch, tmp_path):
+    import io
+    import json
+
+    from coven import gate
+    monkeypatch.setenv("COVEN_GATE", "1")
+    monkeypatch.setenv("COVEN_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("COVEN_PATHS", json.dumps(["src/ok.py"]))
+    monkeypatch.setattr(gate.emit, "deliver", lambda e, root=None: "log")
+
+    def call(path):
+        payload = {"tool_name": "fs_write", "tool_input": {"path": path}, "cwd": str(tmp_path)}
+        err = io.StringIO()
+        return gate.run(io.StringIO(json.dumps(payload)), err), err.getvalue()
+
+    code, err = call("src/other.py")
+    assert code == 2 and err
+    assert call("src/ok.py")[0] == 0
