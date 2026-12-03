@@ -620,6 +620,7 @@ def drift(tasks: dict[str, dict], view: dict) -> list[str]:
         seen.add(name)
         on_board = {str(t.get("task_id")): t.get("status") == "completed" for t in spec.get("tasks") or []}
         in_repo = {t["task_id"]: t["status"] == "completed" for t in tasks.values() if t.get("spec") == name}
+        merged = {str(t.get("task_id")) for t in spec.get("tasks") or [] if t.get("merged")}
         for tid in sorted(set(in_repo) - set(on_board)):
             found.append(f"{name}#{tid}: in tasks.md, not on the board")
         for tid in sorted(set(on_board) - set(in_repo)):
@@ -627,6 +628,9 @@ def drift(tasks: dict[str, dict], view: dict) -> list[str]:
         for tid in sorted(set(in_repo) & set(on_board)):
             if in_repo[tid] != on_board[tid]:
                 found.append(f"{name}#{tid}: tasks.md says {'done' if in_repo[tid] else 'open'}, the board says {'done' if on_board[tid] else 'open'}")
+        for tid in sorted(merged & set(in_repo)):
+            if not in_repo[tid]:
+                found.append(f"{name}#{tid}: the board says merged, tasks.md is open")
         counts = (sum(in_repo.values()), len(in_repo) - sum(in_repo.values()))
         shown = (sum(on_board.values()), len(on_board) - sum(on_board.values()))
         if counts != shown:
