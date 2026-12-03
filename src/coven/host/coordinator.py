@@ -274,18 +274,43 @@ class Host(_Intake, _Branches):
                         or t.get("branch_host") not in (None, self.host_id) or ref in self._merged_said):
                     continue
                 sha = work._git(self.root, "log", base, "--format=%H", "-1", "--fixed-strings", f"--grep=coven: {ref} ", check=False).strip()
+                branch = t.get("branch") or work.branch_for({"spec": sp.get("spec"), "task_id": t.get("task_id")})
+                if not sha:
+                    sha = self._merged_by_tree(ref, branch, base)
                 if not sha:
                     continue
                 self._merged_said.add(ref)
                 try:
-                    board.task_merged(self.root, ref, t.get("branch") or work.branch_for({"spec": sp.get("spec"), "task_id": t.get("task_id")}),
-                                      sha[:40], base, [], "person", "merged by hand")
+                    board.task_merged(self.root, ref, branch, sha[:40], base, [], "person", "merged by hand")
                 except Exception as exc:  # noqa: BLE001 - said again by a later process
                     _swallowed("Host._merged_already", exc, ref)
                     continue
                 self.out(f"host: {ref} is already in {base} at {sha[:7]} (merged by hand); the board is told")
                 done.append(ref)
         return done
+
+    def _merged_by_tree(self, ref: str, branch: str, base: str) -> str:
+        """The base's tip when a hand merge left no `coven: <ref> ` commit in the base (a squash, say): the branch exists, has
+        its own `coven: <ref> ` commit beyond its merge-base with the base, and merging it into the base changes nothing."""
+        try:
+            if not work._git(self.root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False).strip():
+                return ""
+            fork = work._git(self.root, "merge-base", base, f"refs/heads/{branch}", check=False).strip()
+            if not fork or not work._git(self.root, "log", f"{fork}..refs/heads/{branch}", "--format=%H", "-1",
+                                         "--fixed-strings", f"--grep=coven: {ref} ", check=False).strip():
+                return ""
+            done = subprocess.run(["git", "merge-tree", "--write-tree", base, f"refs/heads/{branch}"], cwd=self.root,
+                                  capture_output=True, text=True, check=False)
+            if done.returncode != 0:
+                return ""
+            tree = (done.stdout.split() or [""])[0]
+            own = work._git(self.root, "rev-parse", "--verify", "--quiet", f"{base}^{{tree}}", check=False).strip()
+            if not tree or tree != own:
+                return ""
+            return work._git(self.root, "rev-parse", base, check=False).strip()
+        except Exception as exc:  # noqa: BLE001 - a courtesy: try again next poll
+            _swallowed("Host._merged_by_tree", exc, ref)
+            return ""
 
     def _waiting(self) -> int:
         """Branches of this host that wait for their reviewers or the Chair: at review_limit, the Dev takes nothing new.
