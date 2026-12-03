@@ -2540,6 +2540,19 @@ describe("council chat", () => {
     assert.equal(doc().querySelector("[data-chat-more]"), null);
   });
 
+  test("a chat at the 300-message limit says older messages are dropped; below it, no note", async () => {
+    const send = (n: number, from: number) => Promise.all(Array.from({ length: n }, (_, i) => postJson(s.base, "/v1/chat", { project_id: "cap", kind: "ask", message: `m ${from + i}`, author: "duy" })));
+    await send(299, 0);
+    await go("#/chat/cap", 600);
+    assert.equal(doc().querySelector(".chat-limit"), null, "299 messages: no note");
+    await send(1, 299);
+    streams[0].emit("chat", { kind: "chat", project_id: "cap" });
+    await wait(900);
+    const note = doc().querySelector("#chat-thread .chat-limit");
+    assert.ok(note, "300 messages: the note shows");
+    assert.match(note!.textContent!, /last 300 messages.*Older messages are dropped/);
+  });
+
   test("what you are typing survives a live update", async () => {
     await go("#/chat/shop");
     type("chat-text", "half a thought");
