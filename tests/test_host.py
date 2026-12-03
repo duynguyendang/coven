@@ -1766,6 +1766,26 @@ def test_a_run_is_announced_when_it_starts_and_again_the_moment_it_ends(repo, mo
     h.pool.shutdown()
 
 
+def test_the_heartbeat_lists_a_run_only_while_it_lives_even_if_its_task_closed(repo, monkeypatch):
+    """A live run stays listed when its task closed meanwhile; an ended run is not listed, even before `_reap` runs."""
+    cloud = FakeCloud().install(monkeypatch)
+    gate = threading.Event()
+    runner = Runner({"elf": lambda cwd, p: (gate.wait(5), ("An idea.", None))[1]})
+    h = host.Host(repo, slots=1, runner=runner, only=["elf"], clock=lambda: 0.0, sleep=lambda s: None)
+    h.tick()
+    assert list(h.running) == ["shop#2"]
+    cloud.specs = [{"spec": "shop", "tasks": [{"task_id": "2", "done": True, "doer_state": "done"}]}]  # the task closed meanwhile
+    h.presence(force=True)
+    assert [r["ref"] for r in cloud.monitor[-1][1]] == ["shop#2"], "a live run is not dropped because its task closed"
+    gate.set()
+    h.running["shop#2"].result(5)  # ended, not yet reaped
+    h.presence(force=True)
+    assert cloud.monitor[-1][1] == [], "an ended run leaves the heartbeat in the step that ends it"
+    h._reap()
+    assert "shop#2" not in h.running
+    h.pool.shutdown()
+
+
 # ------------------------------------------------ an autonomous host's final sign-off by the Elder Witch (FR-ST2, the cloud's consent)
 
 def test_an_autonomous_host_signs_off_verified_no_ops_and_its_answered_questions_once(repo, monkeypatch):

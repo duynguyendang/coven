@@ -372,11 +372,16 @@ class Host(_Intake, _Branches):
         _RUNS[ref] = (got.get("task_key") or taskkey.for_task(config.project_id(self.root), task), attempt)
         return got
 
+    def _live(self) -> list[str]:
+        """Refs of runs still going: in `self.running` and not finished (a finished run is gone from the heartbeat before
+        `_reap` removes it). Whether the task closed meanwhile does not matter: a live run stays listed."""
+        return sorted(ref for ref, future in list(self.running.items()) if not future.done())
+
     def monitor_runs(self) -> list[dict]:
         """This process's runs as the witch monitor shows them: ref, witch, start, run id. Never anything they say."""
         records = load(self.root)
         out = []
-        for ref in sorted(self.running):
+        for ref in self._live():
             run = {"ref": ref, "started_at": self.running.started.get(ref) or events.now_iso()}
             agent = (records.get(ref) or {}).get("agent") or self.running.agents.get(ref)
             if agent in agents.AGENTS:
@@ -390,11 +395,11 @@ class Host(_Intake, _Branches):
     def presence(self, force: bool = False) -> None:
         # Announce on schedule, and at once when a run starts or ends, so the monitor follows within one tick.
         self._chair_refresh(force)
-        changed = tuple(sorted(self.running)) != self._announced
+        changed = tuple(self._live()) != self._announced
         if force or changed or self._presence_at is None or self.clock() - self._presence_at >= PRESENCE_EVERY:
-            self._announced = tuple(sorted(self.running))
+            self._announced = tuple(self._live())
             try:
-                board.host_online(self.root, self.can_run, self.slots, sorted(self.running), cloud=[self.kiro_web] if self.kiro_web else None,
+                board.host_online(self.root, self.can_run, self.slots, self._live(), cloud=[self.kiro_web] if self.kiro_web else None,
                                   process=self.process, runs=self.monitor_runs())
             except Exception as exc:  # noqa: BLE001
                 _swallowed("Host.presence", exc, None)
