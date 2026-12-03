@@ -2439,3 +2439,13 @@ def test_tick_tells_the_board_of_a_hand_merge_before_converging(repo, monkeypatc
     monkeypatch.setattr(h, "_converge", lambda: order.append("converge") or [])
     h.tick()
     assert order == ["merged", "converge"]
+
+
+def test_converge_does_not_publish_again_for_a_merged_unticked_task_alone(repo, monkeypatch):
+    view = snapshot_view(specmap.load(repo), "shop")
+    view["specs"][0]["tasks"][0]["merged"] = True
+    synced = []
+    monkeypatch.setattr(board, "read", lambda root: view)
+    monkeypatch.setattr(board, "sync", lambda root, force=False: synced.append(1) or [])
+    h = host.Host(repo, slots=1, runner=Runner({}), only=["nobody"], out=lambda m: None)
+    assert h._converge() and synced == [], "publishing cannot tick tasks.md; the host only reports it"
