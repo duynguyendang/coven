@@ -566,6 +566,10 @@ the listed projects (it still has to be one of the tokens above; `*` means all).
 (Worker + SQLite Durable Object) walkthroughs. The dashboard is served by the
 same service, so the hosted URL needs no separate static site.
 
+`make deploy-cloudflare` needs `CLOUDFLARE_API_TOKEN` (Workers Scripts edit, Durable Objects) and
+`CLOUDFLARE_ACCOUNT_ID`, or a prior `npx wrangler login`. Then set the password with
+`npx wrangler secret put COVEN_TOKENS` (in `server/worker`). A placeholder page at the URL means nothing is deployed.
+
 ## Layout
 
 ```text
