@@ -202,24 +202,43 @@ describe("chat claims", () => {
   const run = (s: number, ref: string, state: string): Json => ({ event_id: `e_${ref}_${s}`, project_id: "p", type: "chat_run", ts: T(s), member: "wsl", payload: { ref, agent: "elf", state } });
   const want = (ref: string, member = "ana"): Json => ({ spec: null, task_id: ref, member, kind: "task", paths: [], agent: "elf" });
 
-  test("refused while working or just answered, never after a failure; renewals pass", () => {
+  const hostOn = (s: number, member: string, host_id: string): Json => ({ event_id: `h_${member}_${s}`, project_id: "p", type: "host_online", ts: T(s), member, payload: { host_id, agents: ["elf"] } });
+  const claim = (s: number, ref: string, member: string, host_id: string | null): Json => ({ event_id: `c_${member}_${s}`, project_id: "p", type: "task_claimed", ts: T(s), member,
+    payload: { claim_id: `clm_${member}_${s}`, ...want(ref, member), ...(host_id ? { host_id } : {}), lease_until: T(s + 5) } });
+
+  test("answered: refused within CHAT_RUN_KEEP_SECONDS, free after; failed never blocks; other refs pass", () => {
     const b = new Board();
-    b.apply(run(0, "chat#w", "working"));
-    assert.equal(b.conflict("p", want("chat#w"), T(10))?.reason, "chat run working");
-    assert.equal(b.conflict("p", want("chat#w"), T(10 + 100000)), null, "a stale working run does not block");
     b.apply(run(1, "chat#a", "answered"));
-    assert.equal(b.conflict("p", want("chat#a"), T(60))?.reason, "chat recently answered");
-    assert.equal(b.conflict("p", want("chat#a"), T(1 + 130)), null);
+    assert.equal(b.conflict("p", want("chat#a"), T(1 + 3600))?.reason, "chat recently answered");
+    assert.equal(b.conflict("p", want("chat#a"), T(1 + 3601)), null);
     b.apply(run(2, "chat#f", "failed"));
     assert.equal(b.conflict("p", want("chat#f"), T(3)), null);
     assert.equal(b.conflict("p", want("task-1"), T(3)), null, "not a chat ref");
   });
 
+  test("working: refused with no prior claim", () => {
+    const b = new Board();
+    b.apply(run(0, "chat#w", "working"));
+    assert.equal(b.conflict("p", want("chat#w"), T(10))?.reason, "chat run working");
+  });
+
+  test("working: newest claim by another online host refuses, offline host or same host passes", () => {
+    const b = new Board();
+    b.apply(hostOn(0, "wsl", "h_aaaaaaaa"));
+    b.apply(claim(1, "chat#w", "wsl", "h_aaaaaaaa"));
+    b.apply(run(2, "chat#w", "working"));
+    const other = { ...want("chat#w", "bo"), host_id: "h_bbbbbbbb" };
+    assert.equal(b.conflict("p", other, T(20))?.reason, "chat run working");
+    assert.equal(b.conflict("p", other, T(20 + 1000)), null, "the holder went offline");
+    assert.equal(b.conflict("p", { ...want("chat#w", "wsl"), host_id: "h_aaaaaaaa" }, T(20)), null, "same host_id");
+    assert.equal(b.conflict("p", { ...want("chat#w", "other-name"), host_id: "h_aaaaaaaa" }, T(20)), null, "equal host_id, other member");
+    assert.equal(b.conflict("p", want("chat#w", "wsl"), T(20)), null, "no host_id on the wanted claim: same member");
+  });
+
   test("the member's own active claim renews", () => {
     const b = new Board();
-    b.apply({ event_id: "c1", project_id: "p", type: "task_claimed", ts: T(0), member: "ana", payload: { claim_id: "clm_1", ...want("chat#w"), lease_until: T(600) } });
+    b.apply(claim(0, "chat#w", "ana", null));
     b.apply(run(1, "chat#w", "working"));
-    assert.equal(b.conflict("p", want("chat#w"), T(10)), null);
-    assert.equal(b.conflict("p", want("chat#w", "bo"), T(10))?.reason, "chat run working");
+    assert.equal(b.conflict("p", want("chat#w"), T(2)), null);
   });
 });
