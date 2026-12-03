@@ -456,6 +456,16 @@ export function createHandler(options: HandlerOptions): Handler {
       return json(200, { project_id: projectId, task, items: store.thread(projectId, task) });
     }
 
+    if (method === "GET" && path === "/v1/board/host-report") {
+      need(request, url, "read");
+      const projectId = url.searchParams.get("project_id");
+      const host = url.searchParams.get("host") ?? "";
+      if (!projectId || projectId.length > 128) throw validation("project_id", "required");
+      permit(projectId);
+      if (!/^[A-Za-z0-9._:-]{1,80}$/.test(host)) throw validation("host", "a host id or name");
+      return json(200, store.board.hostReport(projectId, host));
+    }
+
     if (method === "POST" && path === "/v1/board/done") {
       // People accept a task's result: it moves to Done. A read token may, like a note or a chat message.
       need(request, url, "decide");

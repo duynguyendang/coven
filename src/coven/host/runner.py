@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from ..sessions import SESSIONS_FILE, SESSION_DAYS, _sessions, forget_sessions, remember_session, session_for  # noqa: F401  (re-exported)
 from .. import agents, board, config, consult, council, redact, work
 from .common import HostError, PROGRESS_CHARS, PROGRESS_EVERY, RUN_TIMEOUT, Runner, _LOCK, _note, _status, pinned
 from .git_ops import prepare_worktree, remove_worktree
@@ -61,59 +62,6 @@ TRANSIENT_CLI = re.compile(r"timed? ?out|throttl|rate.?limit|too many requests|e
 RESUME_GONE = re.compile(r"(?:session|conversation)[^.]{0,40}(?:not found|does not exist|unknown|invalid)|no (?:such )?(?:session|conversation)", re.I)
 
 
-SESSIONS_FILE = "sessions.json"
-
-
-SESSION_DAYS = 7         # a witch's session for a task is resumed for this long after its last run
-
-
-def _sessions(root: Path) -> dict:
-    try:
-        data = json.loads((config.state_dir(root) / SESSIONS_FILE).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def session_for(root: Path, ref: str, agent: str) -> str | None:
-    """The Kiro session of `agent`'s last run on `ref`, to resume (the witch remembers the task across runs and restarts)."""
-    seen = _sessions(root).get(f"{ref}|{agent}") or {}
-    if not seen.get("id") or time.time() - float(seen.get("at") or 0) > SESSION_DAYS * 86400:
-        return None
-    return str(seen["id"])
-
-
-def remember_session(root: Path, ref: str, agent: str, sid: str | None) -> None:
-    """Keep the run's session for the next run of this witch on this task. A file of its own: Retry forgets the record, not this."""
-    if not sid or not ref or ref.startswith("chat#"):
-        return
-    with _LOCK:
-        data = _sessions(root)
-        data[f"{ref}|{agent}"] = {"id": sid, "at": time.time()}
-        cutoff = time.time() - SESSION_DAYS * 86400
-        data = {k: v for k, v in data.items() if float((v or {}).get("at") or 0) >= cutoff}
-        path = config.state_dir(root) / SESSIONS_FILE
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_suffix(".tmp")
-            temporary.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
-            temporary.replace(path)
-        except OSError:
-            pass
-
-
-def forget_sessions(root: Path, ref: str) -> None:
-    """A finished task's sessions are not resumed again."""
-    with _LOCK:
-        data = _sessions(root)
-        keep = {k: v for k, v in data.items() if not k.startswith(f"{ref}|")}
-        if keep != data:
-            try:
-                (config.state_dir(root) / SESSIONS_FILE).write_text(json.dumps(keep, indent=1) + "\n", encoding="utf-8")
-            except OSError:
-                pass
-
-
 def _did_something(stream: str) -> bool:
     """Whether the run got as far as a tool call (a retry then could repeat work): only an empty start is retried."""
     return '"tool_call"' in stream or '"toolCall"' in stream or '"tool_call_update"' in stream
@@ -133,7 +81,15 @@ def run_agent(cwd: Path, agent: str, prompt: str, env: dict, timeout: int = RUN_
     resume = resume_id(env)
     run_env = {**os.environ, **env}
     run_env.pop("COVEN_RESUME_ID", None)  # kiro-cli does not read it; the flag carries the session
+    run_env.pop("COVEN_SESSION", None)
+    run_env.pop("COVEN_THREAD", None)
     ref, root = env.get("COVEN_TASK"), env.get("COVEN_ROOT")
+    # A run stores a session only under the key the host names in COVEN_SESSION (the Chair's chat thread, `thread#<id>`);
+    # COVEN_THREAD is the older name of it. With neither, the task ref rules: `chat#` refs keep no session. Progress stays on the ref.
+    explicit = (env.get("COVEN_SESSION") or env.get("COVEN_THREAD") or "").strip()
+    key = explicit if explicit.startswith("thread#") else ref
+    if key and root and not resume and key != ref:
+        resume = session_for(Path(root), key, agent)
     on_step = None
     if ref and root and not ref.startswith("chat#"):
         def on_step(line: str) -> None:
@@ -148,8 +104,8 @@ def run_agent(cwd: Path, agent: str, prompt: str, env: dict, timeout: int = RUN_
             return None, "kiro-cli is not installed on this host"
         except subprocess.TimeoutExpired:
             return None, f"no result within {timeout} s"
-        if ref and root:
-            remember_session(Path(root), ref, agent, council.session_id(out))
+        if key and root:
+            remember_session(Path(root), key, agent, council.session_id(out))
         text, error = council.final_text(out)
         if text or not error:
             return text, error

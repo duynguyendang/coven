@@ -6,13 +6,13 @@ import json
 import re
 from pathlib import Path
 
-from .. import agents, board, chair, config, consult, council, taskkey, work
+from .. import agents, board, chair, config, consult, council, sessions, taskkey, work
 from .build import failure_facts
 from .common import CHAIR, COUNCIL_SPEC, HostError, MAX_JOBS, MAX_PLAN_TASKS, PLANNER, RUN_TIMEOUT, Runner, _note, _status, _swallowed
 from .git_ops import carry_changes, prepare_worktree, remove_worktree
 from .prompts import BRAINSTORM, CHALLENGER, REQUEST_MAX_AGE_HOURS, REQUEST_SPEC, SCRIBE, brainstorm_prompt, challenge_prompt, job_prompt, plan_prompt, request_prompt, request_ref, review_diff, steps_of, triage_prompt
 from .reviews import verdict_of
-from .runner import _env, ask_witch, consulting, run_agent
+from .runner import _env, ask_witch, consulting, forget_sessions, run_agent, session_for
 from .scribe import _clean_path, prepare, prepare_steps
 
 
@@ -245,9 +245,22 @@ def execute_triage(root: Path, message: dict, host: str, runner: Runner, notes: 
         _status(root, ref, "working", CHAIR)
         context = {**(context or {}), **design_check(root, message, ref, runner, host, context)}
         prompt = triage_prompt(message, host, root, notes, context)
-        text, error = runner(root, CHAIR, prompt, _env(root, host, CHAIR, ref), RUN_TIMEOUT)
+        env = _env(root, host, CHAIR, ref)
+        thread = None
+        try:  # the chat's current thread; a New chat starts another, and the Chair's sessions of older threads go
+            thread = council.thread_ref(board.chat(root))
+            for old in {k.split("|")[0] for k in sessions._sessions(root) if k.startswith(sessions.THREAD_PREFIX)} - {thread}:
+                forget_sessions(root, old)
+        except Exception as exc:  # noqa: BLE001
+            _swallowed("execute_triage", exc, ref)
+        if thread:  # the Chair resumes this chat's session; a New chat starts another thread and the old one is forgotten
+            env["COVEN_SESSION"] = thread
+            sid = session_for(root, thread, CHAIR)
+            if sid:
+                env["COVEN_RESUME_ID"] = sid
+        text, error = runner(root, CHAIR, prompt, env, RUN_TIMEOUT)
         if not text and error and "did not finish" in error:
-            text, error = runner(root, CHAIR, prompt, _env(root, host, CHAIR, ref), RUN_TIMEOUT)  # a cut-off run: once more
+            text, error = runner(root, CHAIR, prompt, env, RUN_TIMEOUT)  # a cut-off run: once more
         summary, jobs = parse_triage(council.SELF_NAME.sub("", text or "", count=1)) if text else ("", [])
         if not text:
             raise HostError(error or "the run gave no answer")
@@ -436,6 +449,7 @@ def execute_job(root: Path, task: dict, agent: str, runner: Runner = run_agent, 
             return prepared
         # nothing to annotate came of it (a question about readiness, onboarding, a plan): she answers it like any job
     path = None
+    answered = False  # an answer step reached the chat: no error may follow it
     try:
         if task.get("plan") and agent == PLANNER:
             return execute_plan(root, task, runner, source, reply, autonomous=autonomous)
@@ -456,6 +470,7 @@ def execute_job(root: Path, task: dict, agent: str, runner: Runner = run_agent, 
             raise HostError(error or "the run gave no answer")
         if reply:
             for step in steps:
+                answered = True
                 board.answer(root, reply, step, role=agent, kind="answer")
         verdict, why = verdict_of(text) if task.get("review_of") else (None, "")
         if task.get("review_of"):
@@ -470,6 +485,11 @@ def execute_job(root: Path, task: dict, agent: str, runner: Runner = run_agent, 
         reason = str(exc)[:300] if isinstance(exc, (HostError, work.WorkError)) else f"{type(exc).__name__}: {exc}"[:300]
         _note(root, f"{agents.label(agent)} could not finish {ref}: {reason}"[:400], agent, ref, kind="question", host_says=True)
         _status(root, ref, "failed", agent, reason)
+        if reply and not answered:
+            try:
+                board.answer(root, reply, f"{agents.label(agent)} could not do it: {council.plain_error(reason)}"[:400], role=agent, kind="error")
+            except Exception as exc2:  # noqa: BLE001
+                _swallowed("execute_job", exc2, ref)
         return {"action": "failed", "task": ref, "agent": agent, "error": reason}
     finally:
         if path:

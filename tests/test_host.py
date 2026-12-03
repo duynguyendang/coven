@@ -222,6 +222,22 @@ def test_the_dev_builds_in_its_own_worktree_and_the_host_commits(repo, monkeypat
     assert note["kind"] == "review-wanted" and note["agent"] == "green-witch" and "not pushed" in note["note"]
 
 
+def test_a_chat_origin_build_question_split_and_hold_reply_in_the_chat_once_each(repo, monkeypatch):
+    cloud = FakeCloud().install(monkeypatch)
+    ask = {"role": "human", "kind": "do", "message_id": "evt_ask", "message": "green witch: add totals", "ts": host.events.now_iso()}
+    for kind, body in (("needs", "which currency?"), ("split", "a; b"), ("needs", "again?"), ("needs", "once more?")):
+        cloud.answers.clear()
+        host._settle_outcome(repo, "council#r1", "green-witch", "h1", kind, body, "evt_ask")
+        assert len(cloud.answers) == 1 and cloud.answers[0][:3] == ("evt_ask", "green-witch", "answer")
+        assert body in cloud.answers[0][3] or "held after" in cloud.answers[0][3]
+    assert host.load(repo)["council#r1"]["state"] == "held"
+    reply = {"role": "council", "kind": "answer", "reply_to": "evt_ask"}
+    assert host.open_requests({"messages": [ask, reply]}) == []
+    cloud.answers.clear()
+    host._settle_outcome(repo, "council#r2", "green-witch", "h1", "needs", "which?")
+    assert cloud.answers == [], "a task with no chat origin says nothing in the chat"
+
+
 def test_a_refused_change_gets_one_more_try_then_fails_without_losing_the_task(repo, monkeypatch):
     cloud = FakeCloud().install(monkeypatch)
     attempts = []
@@ -589,6 +605,41 @@ def test_a_witch_takes_a_council_job_answers_in_the_chat_and_reports_status(repo
     assert [s[:3] for s in cloud.statuses if s[0] == "council#rq1-1"] == [("council#rq1-1", "working", "white-hat"), ("council#rq1-1", "answered", "white-hat")]
     assert cloud.notes[-1]["task"] == "council#rq1-1" and cloud.notes[-1]["agent"] == "white-hat"
     assert not cloud.claims, "let go when finished"
+
+
+def _one_job_view(monkeypatch):
+    view = {"notes": [], "claims": [], "specs": [{"spec": "council", "tasks": [
+        {"task_id": "rq1-1", "title": "Run the relay tests", "agent": "white-hat", "source": "evt_req1", "doer_state": None, "claimed_by": None}]}]}
+    monkeypatch.setattr(board, "read", lambda root: view)
+
+
+def test_a_council_job_that_fails_before_answering_gets_an_error_reply_in_the_chat(repo, monkeypatch):
+    cloud = FakeCloud().install(monkeypatch)
+    cloud.chat.append(human_do(None, message="who will review the code?"))
+    _one_job_view(monkeypatch)
+    runner = Runner({"white-hat": lambda cwd, prompt: (None, "the model is down")})
+    host.Host(repo, slots=1, runner=runner, only=["white-hat"]).run(once=True)
+    assert [(a[0], a[1], a[2]) for a in cloud.answers] == [("evt_req1", "white-hat", "error")]
+    assert "could not do it" in cloud.answers[0][3]
+    assert [s[1] for s in cloud.statuses if s[0] == "council#rq1-1"] == ["working", "failed"]
+
+
+def test_a_council_job_that_fails_after_posting_steps_adds_no_error_reply(repo, monkeypatch):
+    cloud = FakeCloud().install(monkeypatch)
+    cloud.chat.append(human_do(None, message="who will review the code?"))
+    _one_job_view(monkeypatch)
+    real_note = host.requests._note
+
+    def note(root, text, agent, ref, **kw):
+        if kw.get("kind") != "question":
+            raise host.HostError("note failed")
+        return real_note(root, text, agent, ref, **kw)
+
+    monkeypatch.setattr(host.requests, "_note", note)
+    runner = Runner({"white-hat": lambda cwd, prompt: ("1. fine.\n2. also fine.", None)})
+    host.Host(repo, slots=1, runner=runner, only=["white-hat"]).run(once=True)
+    assert [a[2] for a in cloud.answers] == ["answer", "answer"], "an answer is never followed by an error"
+    assert [s[1] for s in cloud.statuses if s[0] == "council#rq1-1"] == ["working", "failed"]
 
 
 def test_an_ask_to_the_council_goes_to_the_chair_who_reads_the_conversation_and_dispatches(repo, monkeypatch):
@@ -1731,6 +1782,26 @@ def test_a_run_is_announced_when_it_starts_and_again_the_moment_it_ends(repo, mo
     h.pool.shutdown()
 
 
+def test_the_heartbeat_lists_a_run_only_while_it_lives_even_if_its_task_closed(repo, monkeypatch):
+    """A live run stays listed when its task closed meanwhile; an ended run is not listed, even before `_reap` runs."""
+    cloud = FakeCloud().install(monkeypatch)
+    gate = threading.Event()
+    runner = Runner({"elf": lambda cwd, p: (gate.wait(5), ("An idea.", None))[1]})
+    h = host.Host(repo, slots=1, runner=runner, only=["elf"], clock=lambda: 0.0, sleep=lambda s: None)
+    h.tick()
+    assert list(h.running) == ["shop#2"]
+    cloud.specs = [{"spec": "shop", "tasks": [{"task_id": "2", "done": True, "doer_state": "done"}]}]  # the task closed meanwhile
+    h.presence(force=True)
+    assert [r["ref"] for r in cloud.monitor[-1][1]] == ["shop#2"], "a live run is not dropped because its task closed"
+    gate.set()
+    h.running["shop#2"].result(5)  # ended, not yet reaped
+    h.presence(force=True)
+    assert cloud.monitor[-1][1] == [], "an ended run leaves the heartbeat in the step that ends it"
+    h._reap()
+    assert "shop#2" not in h.running
+    h.pool.shutdown()
+
+
 # ------------------------------------------------ an autonomous host's final sign-off by the Elder Witch (FR-ST2, the cloud's consent)
 
 def test_an_autonomous_host_signs_off_verified_no_ops_and_its_answered_questions_once(repo, monkeypatch):
@@ -2226,3 +2297,172 @@ def test_the_start_of_a_run_reports_refused_events_without_an_import_error(repo,
     said = []
     host.Host(repo, slots=1, runner=Runner(), only=["elf"], out=said.append).run(once=True)
     assert not [s for s in said if "refused-event check skipped" in s], said
+
+
+def _lease_rules(cloud, monkeypatch):
+    """Host B's cloud: a chat claim is refused (409, `reason`) while host A's run is working or answered; a failed run never blocks."""
+    def claim(root, task, kind="task", agent=None, attempt=1, process=None):
+        ref = f"chat#{task['task_id']}"
+        for r, _agent, state, _code in reversed(cloud.chat_runs):
+            if r == ref:
+                reason = {"working": "chat run working", "answered": "chat recently answered"}.get(state)
+                if reason:
+                    raise board.BoardError("held", 409, {"reason": reason, "ref": ref, "held_agent": "grey-witch"})
+                break
+        return {"claim_id": "clm_b", "spec": task["spec"], "task_id": task["task_id"], "member": "host-b", "agent": agent}
+    monkeypatch.setattr(board, "claim", claim)
+
+
+@pytest.mark.parametrize("state", ["working", "answered"])
+def test_host_b_is_refused_a_chat_claim_after_host_as_run_and_skips_it_quietly(repo, monkeypatch, state, caplog):
+    cloud = FakeCloud().install(monkeypatch)
+    _lease_rules(cloud, monkeypatch)
+    cloud.chat.append(human_do("chair"))
+    cloud.chat_runs.append(("chat#evt_req1", "grey-witch", state, None))
+    runner = Runner()
+    lines = []
+    b = host.Host(repo, slots=1, runner=runner, only=["grey-witch"])
+    b.out = lines.append
+    for _ in range(3):
+        b.run(once=True)
+    assert runner.calls == [], "host B does not run the Chair"
+    assert not [x for x in lines if "cannot claim" in x]
+    assert len([x for x in lines if "left to another host" in x]) == 1, "logged once across three ticks"
+    assert not [x for x in lines if "takes a request" in x], "host B does not dispatch"
+
+
+def test_a_failed_chat_run_is_retried_by_the_next_host(repo, monkeypatch):
+    cloud = FakeCloud().install(monkeypatch)
+    _lease_rules(cloud, monkeypatch)
+    cloud.chat.append(human_do("chair"))
+    cloud.chat_runs.append(("chat#evt_req1", "grey-witch", "working", None))
+    cloud.chat_runs.append(("chat#evt_req1", "grey-witch", "failed", "error"))
+    runner = Runner({"grey-witch": lambda cwd, prompt: ("no plan here", None)})
+    host.Host(repo, slots=1, runner=runner, only=["grey-witch"]).run(once=True)
+    assert [c["agent"] for c in runner.calls] == ["grey-witch"]
+
+
+def test_execute_triage_does_not_remember_the_message(repo, monkeypatch):
+    cloud = FakeCloud().install(monkeypatch)
+    seen = []
+    monkeypatch.setattr(council, "_remember", lambda root, mid: seen.append(mid))
+    message = human_do("chair")
+    host.execute_triage(repo, message, "host-b", Runner({"grey-witch": lambda cwd, prompt: ("ok", None)}))
+    assert seen == [], "only execute_request remembers an answered message"
+
+
+def _hand_merge_case(repo, monkeypatch, how):
+    """A branch `coven/shop-9` with one `coven: shop#9 ` commit; `how` says what was done to the base (or the branch) after."""
+    FakeCloud().install(monkeypatch)
+    said = []
+    monkeypatch.setattr(board, "task_merged", lambda root, ref, branch, commit, base, reviewers, decided_by, author=None: said.append(ref) or {})
+    git(repo, "checkout", "-q", "-b", "coven/shop-9")
+    (repo / "nine.txt").write_text("nine\n")
+    git(repo, "add", "nine.txt")
+    git(repo, "commit", "-q", "-m", "coven: shop#9 Nine")
+    git(repo, "checkout", "-q", "main")
+    how(repo)
+    h = host.Host(repo, slots=1, runner=Runner(), only=["green-witch"])
+    view = {"specs": [{"spec": "shop", "tasks": [{"task_id": "9", "doer_state": "submitted", "branch": "coven/shop-9", "branch_host": None}]}]}
+    return h._merged_already(view), said
+
+
+def _squash(repo):
+    git(repo, "merge", "--squash", "coven/shop-9")
+    git(repo, "commit", "-q", "-m", "nine, squashed")
+
+
+def _rebase(repo):
+    git(repo, "cherry-pick", "coven/shop-9")
+    git(repo, "commit", "-q", "--amend", "-m", "nine, picked")
+
+
+def _merge(repo):
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge nine", "coven/shop-9")
+
+
+@pytest.mark.parametrize("how", [_squash, _rebase, _merge])
+def test_a_hand_merge_is_found_by_tree_or_log(repo, monkeypatch, how):
+    done, said = _hand_merge_case(repo, monkeypatch, how)
+    assert done == ["shop#9"] and said == ["shop#9"]
+
+
+def test_an_unmerged_branch_is_not_said_merged(repo, monkeypatch):
+    done, said = _hand_merge_case(repo, monkeypatch, lambda r: None)
+    assert done == [] and said == []
+
+
+def test_a_branch_reset_to_the_base_is_not_said_merged(repo, monkeypatch):
+    done, said = _hand_merge_case(repo, monkeypatch, lambda r: git(r, "branch", "-f", "coven/shop-9", "main"))
+    assert done == [] and said == []
+
+
+def test_an_empty_branch_is_not_said_merged_when_the_base_moved(repo, monkeypatch):
+    def how(r):
+        git(r, "branch", "-f", "coven/shop-9", "main")
+        (r / "other.txt").write_text("o\n")
+        git(r, "add", "other.txt")
+        git(r, "commit", "-q", "-m", "other work")
+    done, said = _hand_merge_case(repo, monkeypatch, how)
+    assert done == [] and said == []
+
+
+def test_chat_run_resumes_and_remembers_under_its_thread_key(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_stream_run(command, cwd, env, timeout, on_step, every, stderr=None):
+        seen.append(command)
+        return ""
+
+    monkeypatch.setattr(council, "stream_run", fake_stream_run)
+    monkeypatch.setattr(council, "final_text", lambda out: ("ok", None))
+    monkeypatch.setattr(council, "session_id", lambda out: "sess-1")
+    env = {"COVEN_ROOT": str(tmp_path), "COVEN_TASK": "chat#m1", "COVEN_THREAD": "thread#main"}
+    host.run_agent(tmp_path, "grey-witch", "hi", env)
+    assert "--resume-id" not in seen[0]
+    assert host.session_for(tmp_path, "thread#main", "grey-witch") == "sess-1"
+    assert host.session_for(tmp_path, "chat#m1", "grey-witch") is None
+    host.run_agent(tmp_path, "grey-witch", "again", {**env, "COVEN_TASK": "chat#m2"})
+    assert seen[1][seen[1].index("--resume-id") + 1] == "sess-1"
+
+
+def test_converge_reports_a_hand_merged_unticked_task_once(repo, monkeypatch):
+    """A hand merge tells the board (merged) but leaves tasks.md open: `_converge` says so once per change and writes nothing to main."""
+    tasks = specmap.load(repo)
+    view = snapshot_view(tasks, "shop")
+    view["specs"][0]["tasks"][0]["merged"] = True
+    monkeypatch.setattr(board, "read", lambda root: view)
+    monkeypatch.setattr(board, "sync", lambda root, force=False: [])
+    head = git(repo, "rev-parse", "HEAD").strip()
+    said = []
+    h = host.Host(repo, slots=1, runner=Runner({}), only=["nobody"], out=said.append)
+    first = h._converge()
+    h._converge()
+    lines = [m for m in said if "the board says merged, tasks.md is open" in m]
+    assert first and len(lines) == 1, "told once, not every tick"
+    view["specs"][0]["tasks"][0]["merged"] = False
+    h._converge()
+    view["specs"][0]["tasks"][0]["merged"] = True
+    h._converge()
+    assert len([m for m in said if "the board says merged" in m]) == 2, "told again after the drift changed"
+    assert git(repo, "rev-parse", "HEAD").strip() == head and not git(repo, "status", "--porcelain").strip()
+
+
+def test_tick_tells_the_board_of_a_hand_merge_before_converging(repo, monkeypatch):
+    FakeCloud().install(monkeypatch)
+    order = []
+    h = host.Host(repo, slots=1, runner=Runner({}), only=["nobody"])
+    monkeypatch.setattr(h, "_merged_already", lambda view: order.append("merged") or [])
+    monkeypatch.setattr(h, "_converge", lambda: order.append("converge") or [])
+    h.tick()
+    assert order == ["merged", "converge"]
+
+
+def test_converge_does_not_publish_again_for_a_merged_unticked_task_alone(repo, monkeypatch):
+    view = snapshot_view(specmap.load(repo), "shop")
+    view["specs"][0]["tasks"][0]["merged"] = True
+    synced = []
+    monkeypatch.setattr(board, "read", lambda root: view)
+    monkeypatch.setattr(board, "sync", lambda root, force=False: synced.append(1) or [])
+    h = host.Host(repo, slots=1, runner=Runner({}), only=["nobody"], out=lambda m: None)
+    assert h._converge() and synced == [], "publishing cannot tick tasks.md; the host only reports it"

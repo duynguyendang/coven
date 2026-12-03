@@ -24,7 +24,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import agents, board, config, specmap
+from . import agents, board, config, sessions, specmap
 
 AGENT = "council-chat"
 MAX_REQUEST_CHARS = 20000     # a person's message may be a pasted or attached document
@@ -371,16 +371,23 @@ def _tail(errfile, into: list | None) -> None:
         errfile.close()
 
 
-def run_agent(root: Path, prompt: str, timeout: int = ANSWER_TIMEOUT) -> tuple[str | None, str | None]:
-    """One headless, read-only Kiro run in this working copy. Returns (answer, error)."""
+def run_agent(root: Path, prompt: str, ref: str | None = None, timeout: int = ANSWER_TIMEOUT) -> tuple[str | None, str | None]:
+    """One headless, read-only Kiro run in this working copy. Returns (answer, error).
+    With a thread `ref` it resumes that thread's Kiro session and remembers the one this run used."""
     command = ["kiro-cli", "chat", "--no-interactive", "--agent-engine", "v3", "--trust-workspace", "--trust-tools=",
-               "--output-format", "stream-json", "--agent", AGENT, prompt]
+               "--output-format", "stream-json", "--agent", AGENT]
+    resume = sessions.session_for(root, ref, AGENT) if ref else None
+    if resume:
+        command += ["--resume-id", resume]
+    command.append(prompt)
     try:
         done = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=timeout, check=False)
     except FileNotFoundError:
         return None, "kiro-cli is not installed on this member's machine"
     except subprocess.TimeoutExpired:
         return None, f"no answer within {timeout} s"
+    if ref:
+        sessions.remember_session(root, ref, AGENT, session_id(done.stdout or ""))
     return final_text(done.stdout or "")
 
 
@@ -420,7 +427,7 @@ def answer_one(root: Path, message: dict, chat: dict, notes: list[dict] | None =
 
 
 def _answer_held(root: Path, message: dict, chat: dict, notes, runner, role: str) -> dict:
-    text, error = runner(root, prompt_for(root, message, chat, notes))
+    text, error = runner(root, prompt_for(root, message, chat, notes), thread_ref(chat))
     if superseded(root, message):
         # While this run thought, a host's Chair (or another listener) answered: one voice per message, so stay quiet.
         _remember(root, message["message_id"])

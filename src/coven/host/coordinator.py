@@ -274,18 +274,43 @@ class Host(_Intake, _Branches):
                         or t.get("branch_host") not in (None, self.host_id) or ref in self._merged_said):
                     continue
                 sha = work._git(self.root, "log", base, "--format=%H", "-1", "--fixed-strings", f"--grep=coven: {ref} ", check=False).strip()
+                branch = t.get("branch") or work.branch_for({"spec": sp.get("spec"), "task_id": t.get("task_id")})
+                if not sha:
+                    sha = self._merged_by_tree(ref, branch, base)
                 if not sha:
                     continue
                 self._merged_said.add(ref)
                 try:
-                    board.task_merged(self.root, ref, t.get("branch") or work.branch_for({"spec": sp.get("spec"), "task_id": t.get("task_id")}),
-                                      sha[:40], base, [], "person", "merged by hand")
+                    board.task_merged(self.root, ref, branch, sha[:40], base, [], "person", "merged by hand")
                 except Exception as exc:  # noqa: BLE001 - said again by a later process
                     _swallowed("Host._merged_already", exc, ref)
                     continue
                 self.out(f"host: {ref} is already in {base} at {sha[:7]} (merged by hand); the board is told")
                 done.append(ref)
         return done
+
+    def _merged_by_tree(self, ref: str, branch: str, base: str) -> str:
+        """The base's tip when a hand merge left no `coven: <ref> ` commit in the base (a squash, say): the branch exists, has
+        its own `coven: <ref> ` commit beyond its merge-base with the base, and merging it into the base changes nothing."""
+        try:
+            if not work._git(self.root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False).strip():
+                return ""
+            fork = work._git(self.root, "merge-base", base, f"refs/heads/{branch}", check=False).strip()
+            if not fork or not work._git(self.root, "log", f"{fork}..refs/heads/{branch}", "--format=%H", "-1",
+                                         "--fixed-strings", f"--grep=coven: {ref} ", check=False).strip():
+                return ""
+            done = subprocess.run(["git", "merge-tree", "--write-tree", base, f"refs/heads/{branch}"], cwd=self.root,
+                                  capture_output=True, text=True, check=False)
+            if done.returncode != 0:
+                return ""
+            tree = (done.stdout.split() or [""])[0]
+            own = work._git(self.root, "rev-parse", "--verify", "--quiet", f"{base}^{{tree}}", check=False).strip()
+            if not tree or tree != own:
+                return ""
+            return work._git(self.root, "rev-parse", base, check=False).strip()
+        except Exception as exc:  # noqa: BLE001 - a courtesy: try again next poll
+            _swallowed("Host._merged_by_tree", exc, ref)
+            return ""
 
     def _waiting(self) -> int:
         """Branches of this host that wait for their reviewers or the Chair: at review_limit, the Dev takes nothing new.
@@ -372,11 +397,16 @@ class Host(_Intake, _Branches):
         _RUNS[ref] = (got.get("task_key") or taskkey.for_task(config.project_id(self.root), task), attempt)
         return got
 
+    def _live(self) -> list[str]:
+        """Refs of runs still going: in `self.running` and not finished (a finished run is gone from the heartbeat before
+        `_reap` removes it). Whether the task closed meanwhile does not matter: a live run stays listed."""
+        return sorted(ref for ref, future in list(self.running.items()) if not future.done())
+
     def monitor_runs(self) -> list[dict]:
         """This process's runs as the witch monitor shows them: ref, witch, start, run id. Never anything they say."""
         records = load(self.root)
         out = []
-        for ref in sorted(self.running):
+        for ref in self._live():
             run = {"ref": ref, "started_at": self.running.started.get(ref) or events.now_iso()}
             agent = (records.get(ref) or {}).get("agent") or self.running.agents.get(ref)
             if agent in agents.AGENTS:
@@ -390,11 +420,11 @@ class Host(_Intake, _Branches):
     def presence(self, force: bool = False) -> None:
         # Announce on schedule, and at once when a run starts or ends, so the monitor follows within one tick.
         self._chair_refresh(force)
-        changed = tuple(sorted(self.running)) != self._announced
+        changed = tuple(self._live()) != self._announced
         if force or changed or self._presence_at is None or self.clock() - self._presence_at >= PRESENCE_EVERY:
-            self._announced = tuple(sorted(self.running))
+            self._announced = tuple(self._live())
             try:
-                board.host_online(self.root, self.can_run, self.slots, sorted(self.running), cloud=[self.kiro_web] if self.kiro_web else None,
+                board.host_online(self.root, self.can_run, self.slots, self._live(), cloud=[self.kiro_web] if self.kiro_web else None,
                                   process=self.process, runs=self.monitor_runs())
             except Exception as exc:  # noqa: BLE001
                 _swallowed("Host.presence", exc, None)
@@ -475,7 +505,8 @@ class Host(_Intake, _Branches):
         try:
             tasks = specmap.load(self.root)
             found = board.drift(tasks, board.read(self.root))
-            if found:
+            # A merged-but-unticked task is not fixed by publishing: tasks.md is the open side. Say it, don't re-sync for it.
+            if any(not f.endswith("the board says merged, tasks.md is open") for f in found):
                 board.sync(self.root)
                 found = board.drift(tasks, board.read(self.root))
         except board.BoardError:

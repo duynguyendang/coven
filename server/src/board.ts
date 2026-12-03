@@ -38,7 +38,6 @@ export const CHAT_RUN_KEEP_SECONDS = 3600;
 const CHAT_RUN_STATES = new Set(["working", "answered", "failed"]);
 
 /** Seconds a task's holder may stay unseen before another host may take the task over (R8.1). Read at use, so a test can set it. */
-const CHAT_ANSWERED_SECONDS = 120;
 export const takeoverSeconds = (): number => {
   const n = Number((globalThis as any).process?.env?.COVEN_TAKEOVER_SECONDS);
   return n > 0 ? n : 600;
@@ -531,22 +530,31 @@ export class Board {
     return [...this.claims.values()].filter((c) => c.project_id === projectId && !c.released_at && (c.lease_until || "") > at);
   }
 
-  /** A claim on a `chat#<id>` ref is refused while its chat_run is working (started within takeoverSeconds) or answered in the
-   *  last CHAT_ANSWERED_SECONDS. A failed run never blocks. The claimant's own active claim on the ref is a renewal and passes. */
+  /** A claim on a `chat#<id>` ref is refused when its chat_run was answered within CHAT_RUN_KEEP_SECONDS, and while it is
+   *  working unless the newest claim on the ref is by the same host or by a host that is no longer online (no prior claim:
+   *  refused). Same host: equal host_id, or equal member when either lacks a host_id. A failed run never blocks. The
+   *  claimant's own active claim on the ref is a renewal and passes. */
   chatClash(projectId: string, wanted: Json, at: string): Json | null {
     const id = String(wanted.task_id ?? "");
     const ref = id.startsWith("chat#") ? id : wanted.spec === "chat" ? `chat#${id}` : "";
     if (!ref) return null;
-    const same = (c: Json) => (c.task_id === wanted.task_id && (c.spec ?? null) === (wanted.spec ?? null)) && c.member === wanted.member;
-    if (this.active(projectId, at).some(same)) return null;
+    const onRef = (c: Json) => c.project_id === projectId && c.task_id === wanted.task_id && (c.spec ?? null) === (wanted.spec ?? null);
+    if (this.active(projectId, at).some((c) => onRef(c) && c.member === wanted.member)) return null;
     const run = this.chatRuns.get(projectId)?.get(ref);
     if (!run) return null;
     const now = Date.parse(at);
-    if (run.state === "working" && !run.ended_at && now - Date.parse(run.started_at) <= takeoverSeconds() * 1000) {
-      return { reason: "chat run working", ref, held_agent: run.agent ?? null };
-    }
-    if (run.state === "answered" && run.ended_at && now - Date.parse(run.ended_at) <= CHAT_ANSWERED_SECONDS * 1000) {
+    if (run.state === "answered" && run.ended_at && now - Date.parse(run.ended_at) <= CHAT_RUN_KEEP_SECONDS * 1000) {
       return { reason: "chat recently answered", ref, held_agent: run.agent ?? null };
+    }
+    if (run.state === "working" && !run.ended_at) {
+      const last = [...this.claims.values()].filter(onRef).sort((x, y) => ((x.claimed_at || "") < (y.claimed_at || "") ? 1 : -1))[0];
+      if (!last) return { reason: "chat run working", ref, held_agent: run.agent ?? null };
+      const same = (last.member === wanted.member && (!last.host_id || !wanted.host_id)) || (!!last.host_id && last.host_id === wanted.host_id);
+      if (same) return null;
+      const cutoff = new Date(now - LISTENER_ONLINE_SECONDS * 1000).toISOString();
+      const online = [...(this.hosts.get(projectId)?.values() ?? [])].some((h) => (h.last_seen || "") >= cutoff
+        && (last.host_id ? h.host_id === last.host_id : h.host === last.member));
+      if (online) return { reason: "chat run working", ref, held_agent: run.agent ?? null, held_by: last.member };
     }
     return null;
   }
@@ -785,6 +793,38 @@ export class Board {
     const since = seen.sort().pop() || doing.ts || null;
     if (!since || Date.parse(at) - Date.parse(since) <= takeoverSeconds() * 1000) return none;
     return { orphaned: true, since };
+  }
+
+  /**
+   * A read-only report of what one host (its host_id or its member name) holds: one row per task tied to it, by its
+   * status's host, its branch host, or a claim it holds. `class` is one of: live_run (working, active claim),
+   * in_review (submitted), waiting_on_person (failed, held, needs_clarification, needs_split), stale_working
+   * (working, no active claim, host still heard), orphan_claim (working with an expired lease and no word from the
+   * host's processes for LISTENER_ONLINE_SECONDS). Other tasks (done, queued...) are not listed. Writes nothing.
+   */
+  hostReport(projectId: string, hostId: string, at = new Date().toISOString()): Json {
+    const mine = (x: Json | undefined): boolean => !!x && (x.host_id === hostId || x.member === hostId || x.host === hostId);
+    const cutoff = new Date(Date.parse(at) - LISTENER_ONLINE_SECONDS * 1000).toISOString();
+    const heard = [...(this.hosts.get(projectId)?.values() ?? []), ...(this.processes.get(projectId)?.values() ?? [])]
+      .filter((h) => mine(h) && (h.last_seen || "") >= cutoff);
+    const claims = [...this.claims.values()].filter((c) => c.project_id === projectId && c.kind === "task" && !c.released_at && mine(c));
+    const tasks: Json[] = [];
+    for (const [ref, st] of this.statuses.get(projectId) ?? []) {
+      const own = claims.filter((c) => `${c.spec}#${c.task_id}` === ref);
+      if (!(mine(st) || st.branch_host === hostId || own.length)) continue;
+      const live = own.some((c) => (c.lease_until || "") > at);
+      let cls: string | null = null;
+      if (st.state === "working") cls = live ? "live_run" : (own.length && heard.length === 0 ? "orphan_claim" : "stale_working");
+      else if (st.state === "submitted") cls = "in_review";
+      else if (["failed", "held", "needs_clarification", "needs_split"].includes(st.state)) cls = "waiting_on_person";
+      if (!cls) continue;
+      tasks.push({ task: ref, class: cls, state: st.state, agent: st.agent ?? null, since: st.ts ?? null,
+        lease_until: own.map((c) => c.lease_until).sort().pop() ?? null });
+    }
+    tasks.sort((a, b) => (a.task < b.task ? -1 : a.task > b.task ? 1 : 0));
+    const runs = [...(this.processes.get(projectId)?.values() ?? [])].filter(mine).flatMap((p) =>
+      p.runs.map((r: Json) => ({ ref: r.ref, agent: r.agent, started_at: r.started_at, process: p.process, process_last_seen: p.last_seen })));
+    return { project_id: projectId, host: hostId, at, online: heard.length > 0, tasks, runs };
   }
 
   /** Retry of a task whose state is `working`: allowed only when it is orphaned with at least two takeovers. */

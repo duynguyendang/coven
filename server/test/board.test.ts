@@ -44,6 +44,54 @@ describe("chat runs", () => {
   });
 });
 
+describe("chat claim across hosts (Board.chatClash)", () => {
+  const T = (s: number) => new Date(Date.parse("2026-01-01T00:00:00Z") + s * 1000).toISOString();
+  const A = "h_0000000a";
+  const B = "h_0000000b";
+  const ev = (s: number, type: string, member: string, payload: Json): Json => ({ event_id: `e_${type}_${s}_${member}`, project_id: "p", type, ts: T(s), member, payload });
+  const hostOnline = (s: number, host: string, member: string) => ev(s, "host_online", member, { host_id: host, agents: ["grey-witch"], slots: 1, running: [], process: `p_0000000${host.slice(-1)}`, runs: [] });
+  const claimed = (s: number, member: string, host: string | null, leaseS: number) =>
+    ev(s, "task_claimed", member, { claim_id: `clm_${member}_${s}`, task_id: "chat#X", spec: null, member, kind: "task", paths: [], ...(host ? { host_id: host } : {}), lease_until: T(s + leaseS) });
+  const chatRun = (s: number, state: string) => ev(s, "chat_run", "wsl-a", { ref: "chat#X", agent: "grey-witch", state });
+  const triage = (...more: Json[]) => { const b = new Board(); for (const e of [hostOnline(0, A, "wsl-a"), claimed(1, "wsl-a", A, 60), chatRun(2, "working"), ...more]) b.apply(e); return b; };
+  const ask = (b: Board, s: number, member: string, host: string | null) => b.conflict("p", { task_id: "chat#X", spec: null, member, ...(host ? { host_id: host } : {}) }, T(s));
+
+  test("A's lease lapsed: B gets 409 while A is online and is allowed once A is offline", () => {
+    const b = triage(hostOnline(100, A, "wsl-a"));
+    assert.equal(b.active("p", T(101)).length, 0, "the lease lapsed");
+    assert.equal(ask(b, 101, "wsl-b", B)?.reason, "chat run working");
+    assert.equal(ask(b, 101, "wsl-b", B)?.held_by, "wsl-a");
+    assert.equal(ask(b, 100 + 150, "wsl-b", B)?.reason, "chat run working", "exactly 150 s of silence still counts as online");
+    assert.equal(ask(b, 100 + 151, "wsl-b", B), null);
+  });
+
+  test("A renews while its lease runs; a run that ends in failure lets B claim", () => {
+    const b = triage();
+    assert.equal(ask(b, 10, "wsl-a", A), null);
+    assert.equal(ask(b, 10, "wsl-b", B)?.reason, "chat run working");
+    b.apply(chatRun(20, "failed"));
+    assert.equal(ask(b, 21, "wsl-b", B), null);
+  });
+
+  test("after answered, any claim is refused inside the keep window", () => {
+    const b = new Board(); // A's lease (20 s) lapses before the run ends
+    for (const e of [hostOnline(0, A, "wsl-a"), claimed(1, "wsl-a", A, 20), chatRun(2, "working"), chatRun(30, "answered")]) b.apply(e);
+    for (const [m, h] of [["wsl-b", B], ["wsl-a", A], ["wsl-c", null]] as const) {
+      assert.equal(ask(b, 31, m, h)?.reason, "chat recently answered");
+      assert.equal(ask(b, 30 + 3600, m, h)?.reason, "chat recently answered");
+      assert.equal(ask(b, 31 + 3600, m, h), null);
+    }
+  });
+
+  test("a claim without host_id is compared by member", () => {
+    const b = new Board();
+    for (const e of [hostOnline(0, A, "wsl-a"), claimed(1, "wsl-a", null, 60), chatRun(2, "working"), hostOnline(100, A, "wsl-a")]) b.apply(e);
+    assert.equal(ask(b, 101, "wsl-a", A), null, "same member: the same host");
+    assert.equal(ask(b, 101, "wsl-b", B)?.reason, "chat run working");
+    assert.equal(ask(b, 300, "wsl-b", B), null, "the member's host is offline");
+  });
+});
+
 describe("path overlap", () => {
   const cases: [string[], string[], boolean][] = [
     [["src/app/"], ["src/app/x.py"], true],
@@ -1095,6 +1143,55 @@ describe("a merged first task unblocks its dependents (council plan tasks)", () 
       const t = b.specs.find((x: Json) => x.spec === "council").tasks.find((x: Json) => x.task_id === "r9-1b1");
       assert.equal(t.doer_state, "submitted");
       assert.equal(b.notes.filter((n: Json) => n.task === "council#r9-1b1" && n.note.startsWith("branch_in_base ignored")).length, 1);
+    } finally { await s.close(); }
+  });
+});
+
+describe("host report (Board.hostReport)", () => {
+  const T = (s: number) => new Date(Date.parse("2026-01-01T00:00:00Z") + s * 1000).toISOString();
+  const ev = (type: string, ts: string, payload: Json, member = "wsl"): Json => ({ event_id: `e_${type}_${ts}_${Math.random()}`, project_id: "p", run_id: `member_${member}`, type, ts, member, source: "relay", payload });
+  const status = (task: string, state: string, ts: string, extra: Json = {}) => ev("task_status", ts, { task, state, host_id: "h_0000000a", ...extra });
+  const claimed = (task: string, lease: string, ts = T(0)) => ev("task_claimed", ts, { claim_id: `c_${task}`, spec: "s", task_id: task, kind: "task", member: "wsl", host_id: "h_0000000a", lease_until: lease });
+  const online = (ts: string) => ev("host_online", ts, { host_id: "h_0000000a", agents: ["green-witch"], slots: 1, process: "p_0000aaaa", runs: [{ ref: "s#1", started_at: T(0), agent: "green-witch" }] });
+
+  const build = () => {
+    const b = new Board();
+    b.apply(status("s#1", "working", T(0))); b.apply(claimed("1", T(900)));
+    b.apply(status("s#2", "submitted", T(1), { branch_host: "h_0000000a", branch: "coven/s-2" }));
+    b.apply(status("s#3", "held", T(2)));
+    b.apply(status("s#4", "working", T(3))); b.apply(claimed("4", T(100), T(3)));
+    b.apply(status("s#5", "done", T(4)));
+    b.apply(ev("task_status", T(5), { task: "s#6", state: "working", host_id: "h_0000000b" }, "other"));
+    return b;
+  };
+  const classes = (r: Json) => Object.fromEntries(r.tasks.map((t: Json) => [t.task, t.class]));
+
+  test("classifies live, review, waiting, stale and orphan; leaves other hosts and closed tasks out", () => {
+    const b = build();
+    b.apply(online(T(150)));
+    let r = b.hostReport("p", "h_0000000a", T(200));
+    assert.deepEqual(classes(r), { "s#1": "live_run", "s#2": "in_review", "s#3": "waiting_on_person", "s#4": "stale_working" });
+    assert.equal(r.online, true);
+    assert.equal(r.runs.length, 1);
+    r = b.hostReport("p", "h_0000000a", T(1000));
+    assert.equal(classes(r)["s#4"], "orphan_claim");
+    assert.equal(r.online, false);
+  });
+
+  test("writes nothing", () => {
+    const b = build();
+    const before = JSON.stringify([...b.claims], (_k, v) => v);
+    b.hostReport("p", "h_0000000a", T(1000));
+    assert.equal(JSON.stringify([...b.claims]), before);
+  });
+
+  test("GET /v1/board/host-report: 200 with the report, 422 for a bad host, 401 without a token", async () => {
+    const s = await startServer();
+    try {
+      const ok = await getJson(s.base, "/v1/board/host-report?project_id=shop&host=h_0000000a", auth("dev"));
+      assert.equal(ok.status, 200);
+      assert.deepEqual(ok.body.tasks, []);
+      assert.equal((await getJson(s.base, "/v1/board/host-report?project_id=shop&host=a%20b", auth("dev"))).status, 422);
     } finally { await s.close(); }
   });
 });

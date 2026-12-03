@@ -184,3 +184,22 @@ def test_a_keyed_write_is_retried_after_a_network_failure_and_unkeyed_reads_are_
 def test_idempotency_keys_keep_to_the_allowed_characters():
     assert board.idempotency_key("abc.1", "claim", "task", "elf", "wsl 1/ä") == "abc.1.claim.task.elf.wsl-1--"
     assert len(board.idempotency_key("x" * 300)) == 128
+
+
+def drift_view(rows):
+    return {"specs": [{"spec": "demo", "tasks": rows}]}
+
+
+def test_drift_reports_a_task_the_board_merged_but_tasks_md_leaves_open(root):
+    tasks = specmap.load(repo_with(root, "- [ ] 1. Open\n- [x] 2. Ticked\n"))
+    rows = [{"task_id": "1", "status": "queued", "merged": {"branch": "coven/demo-1"}},
+            {"task_id": "2", "status": "completed", "merged": {"branch": "coven/demo-2"}}]
+    assert board.drift(tasks, drift_view(rows)) == ["demo#1: the board says merged, tasks.md is open"]
+
+
+def test_drift_ignores_no_op_and_qa_done_and_unmerged_tasks(root):
+    tasks = specmap.load(repo_with(root, "- [ ] 1. No-op\n- [ ] 2. Q and A\n- [ ] 3. Unmerged\n"))
+    rows = [{"task_id": "1", "status": "queued", "doer_state": "done", "merged": None},
+            {"task_id": "2", "status": "queued", "doer_state": "done", "merged": {}},
+            {"task_id": "3", "status": "queued", "doer_state": "working"}]
+    assert board.drift(tasks, drift_view(rows)) == []

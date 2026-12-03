@@ -234,7 +234,17 @@ def _send_outcome(root: Path, ref: str, state: str, agent: str, **fields) -> Non
         _swallowed("_send_outcome", exc, ref)
 
 
-def _settle_outcome(root: Path, ref: str, agent: str, host: str, kind: str, body: str) -> dict:
+def _chat_reply(root: Path, source: str | None, agent: str, text: str, kind: str = "answer") -> None:
+    """Say a question, split or hold in the chat, as a reply to the message the task came from. A courtesy: no origin, no reply."""
+    if not source:
+        return
+    try:
+        board.answer(root, source, text[:400], role=agent, kind=kind)
+    except Exception as exc:  # noqa: BLE001
+        _swallowed("_chat_reply", exc, source)
+
+
+def _settle_outcome(root: Path, ref: str, agent: str, host: str, kind: str, body: str, source: str | None = None) -> dict:
     """The witch asked a question or asked to split: record it, keep the worktree, stop the attempts. A third one holds the task."""
     text = short_text(redact.redact_text(body), 400)
     count = int((load(root).get(ref) or {}).get("outcomes") or 0) + 1
@@ -244,6 +254,7 @@ def _settle_outcome(root: Path, ref: str, agent: str, host: str, kind: str, body
         _update(root, ref, state="held", outcomes=count, error=None, finished_at=events.now_iso())
         _send_outcome(root, ref, "held", agent, detail=why[:200])
         _note(root, f"{agents.label(agent)} on {host}: {ref} {why}", agent, ref, kind="question", host_says=True)
+        _chat_reply(root, source, agent, f"{agents.label(agent)} on {host}: {ref} {why}", kind="answer")
         return {"action": "held", "task": ref, "agent": agent, "why": why, "outcomes": count}
     state = "needs_clarification" if kind == "needs" else "needs_split"
     field = "question" if kind == "needs" else "pieces"
@@ -252,6 +263,7 @@ def _settle_outcome(root: Path, ref: str, agent: str, host: str, kind: str, body
     _send_outcome(root, ref, state, agent, **{field: text}, **({"want_paths": wanted} if wanted else {}))
     label = "asks" if kind == "needs" else "proposes to split it into"
     _note(root, f"{agents.label(agent)} on {host} {label}: {text}", agent, ref, kind="question", host_says=True)
+    _chat_reply(root, source, agent, f"{agents.label(agent)} on {host} {label}: {text}", kind="answer")
     return {"action": state, "task": ref, "agent": agent, field: text, "outcomes": count}
 
 
@@ -285,7 +297,7 @@ def _build(root: Path, task: dict, agent: str, host: str, base: str, runner: Run
         kind, body = outcome_of(text)
         if kind:
             _abort_merge(path, conflicts)
-            return _settle_outcome(root, ref, agent, host, kind, body)
+            return _settle_outcome(root, ref, agent, host, kind, body, task.get("source"))
         if conflicts:
             done, problem = submit_merge(root, task, agent, host, path, branch, base, conflicts)
         else:

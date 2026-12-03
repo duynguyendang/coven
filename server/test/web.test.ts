@@ -1996,6 +1996,47 @@ describe("session screen", () => {
     await go("#/");
   });
 
+  test("board: Mark done on a failed task asks for the reason in an inline field, not the browser prompt", async () => {
+    const prompts: string[] = [];
+    (dom.window as any).prompt = (message: string) => { prompts.push(message); return "typed-in-prompt"; };
+    (dom.window as any).confirm = () => true;
+    await send("wd", "member_wd", [
+      { ...ev("member_wd", "wd", "spec_artifact_updated", { artifact: "tasks", spec: "wd", total: 1, done: 0, in_progress: 0, queued: 0, optional: 0,
+        tasks: [{ task_id: "1", title: "Task wd", status: "not_started", paths: ["x/"] }] }, 1), member: "wd" },
+      { ...ev("member_wd", "wd", "task_status", { task: "wd#1", state: "failed", agent: "green-witch", detail: "nothing changed in the checkout" }, 2), member: "wd" }]);
+    await go("#/board/wd", 600);
+    (doc().querySelector('[data-key="need-open-wd#1"]') as HTMLButtonElement).click();
+    const card = () => doc().querySelector('#task-dialog [data-key="task-wd#1"]') as HTMLElement;
+    const posts: { url: string; body: any }[] = [];
+    const real = (dom.window as any).fetch;
+    (dom.window as any).fetch = (url: string, init?: RequestInit) => {
+      if (init?.method === "POST" && /\/v1\/board\/done$/.test(String(url))) { posts.push({ url: String(url), body: JSON.parse(String(init.body)) }); return Promise.resolve(new Response("{}", { status: 201 })); }
+      return real(url, init);
+    };
+    try {
+      // a live update may redraw the card between the click and the check: click again on the fresh card
+      for (let i = 0; i < 10 && !card().querySelector(".done-reason input"); i++) {
+        (card().querySelector("[data-done]") as HTMLButtonElement).click();
+        await wait(50);
+      }
+      const input = card().querySelector(".done-reason input") as HTMLInputElement;
+      const confirm = card().querySelector(".done-reason [data-done-confirm]") as HTMLButtonElement;
+      assert.ok(input && confirm, "a field and a confirm button appear beside Mark done");
+      assert.deepEqual(prompts, [], "the browser prompt is not used");
+      confirm.click();
+      await wait(50);
+      assert.deepEqual(posts, [], "an empty reason sends nothing");
+      input.value = "already in main at abc1234";
+      confirm.click();
+      await wait(300);
+      assert.equal(posts.length >= 1, true, "the reason is sent");
+      assert.equal(posts[0].body.task, "wd#1");
+      assert.equal(posts[0].body.reason, "already in main at abc1234");
+    } finally { (dom.window as any).fetch = real; }
+    closeTask();
+    await go("#/");
+  });
+
   test("board: new states, a parent's roll-up, the live step and an offline host", async () => {
     const e = (seq: number, type: string, payload: Json) => ({ ...ev("member_nw", "nw", type, payload, seq), member: "nw" });
     const st = (seq: number, task: string, state: string, extra: Json = {}) => e(seq, "task_status", { task, state, agent: "green-witch", ...extra });
@@ -2499,6 +2540,19 @@ describe("council chat", () => {
     assert.equal(doc().querySelector("[data-chat-more]"), null);
   });
 
+  test("a chat at the 300-message limit says older messages are dropped; below it, no note", async () => {
+    const send = (n: number, from: number) => Promise.all(Array.from({ length: n }, (_, i) => postJson(s.base, "/v1/chat", { project_id: "cap", kind: "ask", message: `m ${from + i}`, author: "duy" })));
+    await send(299, 0);
+    await go("#/chat/cap", 600);
+    assert.equal(doc().querySelector(".chat-limit"), null, "299 messages: no note");
+    await send(1, 299);
+    streams[0].emit("chat", { kind: "chat", project_id: "cap" });
+    await wait(900);
+    const note = doc().querySelector("#chat-thread .chat-limit");
+    assert.ok(note, "300 messages: the note shows");
+    assert.match(note!.textContent!, /last 300 messages.*Older messages are dropped/);
+  });
+
   test("what you are typing survives a live update", async () => {
     await go("#/chat/shop");
     type("chat-text", "half a thought");
@@ -2556,6 +2610,22 @@ describe("chat example exchange: when it shows, when it never does, what it neve
     doc().querySelector<HTMLElement>("[data-chat-earlier]")!.click();
     await wait(600);
     assert.equal(dom.window.localStorage.getItem(SEEN), null);
+  });
+
+  test("the example names no real task, and a button shows it again by clearing the flag", async () => {
+    dom.window.localStorage.setItem(SEEN, "1");
+    await go("#/chat/edge-again");
+    assert.equal(seedList(), null, "seen: no example");
+    const btn = doc().querySelector<HTMLElement>("[data-show-example]");
+    assert.ok(btn, "a control to show the example again");
+    btn!.click();
+    await wait(300);
+    assert.equal(dom.window.localStorage.getItem(SEEN), null, "the flag is cleared");
+    assert.equal(doc().querySelectorAll("#chat-thread .seed-chat li.msg.seed").length, 5, "the example is back");
+    assert.ok(!doc().querySelector("#chat-thread .seed-chat")!.textContent!.includes("coven-relay#14"), "no real task id");
+    assert.equal(doc().querySelector("[data-show-example]"), null, "no control while it shows");
+    dom.window.localStorage.setItem(SEEN, "1");
+    await go("#/");
   });
 
   test("once the flag is set, an empty chat shows the quiet voice, not the example", async () => {
@@ -2742,48 +2812,8 @@ describe("seedChatHtml", () => {
       assert.ok(l.querySelector("svg.av"), "avatar");
       assert.equal(l.querySelector(".chip")!.textContent, "example");
     }
-    assert.match(lines[1].querySelector(".body")!.textContent!, /coven-relay#14/);
+    assert.match(lines[1].querySelector(".body")!.textContent!, /example-spec#3/);
     assert.ok(!/<script|onerror=/i.test(html));
-  });
-});
-
-describe("flowState", () => {
-  const flowState = (t: Json, all: Json[], notes: Json[] = []) => (dom.window as any).__coven.flowState(t, all, notes);
-  const task: Json = { ref: "s#1", doer_state: "submitted", branch_host: "h_1" };
-  const review = (agent: string, doer_state: string, doer_verdict?: string): Json => ({ ref: `council#${agent}`, review_of: "s#1", agent, doer_state, doer_verdict });
-
-  test("pass: every reviewer passed, a person may accept", () => {
-    const f = JSON.parse(JSON.stringify(flowState(task, [review("white-hat", "answered", "pass"), review("black-hat", "answered", "pass")])));
-    assert.deepEqual(f.reviews, [{ who: "white-hat", state: "pass" }, { who: "black-hat", state: "pass" }]);
-    assert.equal(f.merge, null);
-    assert.deepEqual(f.actions, ["accept", "changes"]);
-  });
-
-  test("changes: a reviewer asked for changes", () => {
-    const f = flowState(task, [review("white-hat", "answered", "pass"), review("black-hat", "answered", "changes")]);
-    assert.equal(f.reviews[1].state, "changes");
-    assert.equal(f.actions.length, 2);
-  });
-
-  test("running: reviewers still working, nothing for a person yet", () => {
-    const f = flowState(task, [review("white-hat", "working")]);
-    assert.equal(f.reviews[0].state, "running");
-    assert.equal(f.actions.length, 0);
-  });
-
-  test("held: the host held it for a person", () => {
-    const notes = [{ task: "s#1", kind: "question", note: "host holds s#1 for a person: tests failed" }];
-    const f = flowState(task, [review("white-hat", "answered", "pass")], notes);
-    assert.equal(f.held, true);
-    assert.equal(f.actions.length, 2);
-  });
-
-  test("a merged task has merge set and no actions; every board card carries flow", () => {
-    const f = flowState({ ...task, merged: { commit: "abc" } }, []);
-    assert.equal(f.merge, "merged");
-    assert.equal(f.actions.length, 0);
-    const cols = (dom.window as any).__coven.boardColumns({ specs: [{ spec: "s", tasks: [{ task_id: "1", leaf: true, doer_state: "done" }, { task_id: "2", leaf: true }] }], notes: [] });
-    for (const c of Object.values(cols) as Json[][]) for (const card of c) assert.ok(card.flow, "flow on every card");
   });
 });
 
@@ -2872,7 +2902,7 @@ describe("admin password dialog and sign-in hygiene", () => {
     openColumn("review");
   };
 
-  test("a decision that needs the admin password opens a masked dialog, never window.prompt(), and keeps it for the tab only", async () => {
+  test("a decision that needs the admin password opens a masked dialog, never the browser prompt, and keeps it for the tab only", async () => {
     const prompts: string[] = [];
     (dom.window as any).confirm = () => true;
     (dom.window as any).prompt = (message: string) => { prompts.push(message); return "typed-in-prompt"; };
@@ -2890,7 +2920,7 @@ describe("admin password dialog and sign-in hygiene", () => {
       assert.equal(dialog.open, true, "the dialog is open");
       assert.equal(input.type, "password");
       assert.equal(input.getAttribute("autocomplete"), "off");
-      assert.deepEqual(prompts, [], "window.prompt() is not used");
+      assert.deepEqual(prompts, [], "the browser prompt is not used");
       input.value = "s3cret";
       doc().getElementById("admin-form")!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
       await wait(500);
