@@ -1266,7 +1266,7 @@ describe("session screen", () => {
     const row = (n: string) => doc().querySelector(`[data-key="row-tk#${n}"]`)!;
     assert.match(row("1").textContent!, /Host offline · taken over in \d+ min/);
     assert.match(row("2").textContent!, /Taken over by new-host/);
-    assert.match(row("3").textContent!, /Needs you · lost its host twice/);
+    assert.match(row("3").textContent!, /Needs you · Host gone, take over or merge by hand/);
     assert.match(row("4").textContent!, /Working · no live run/);
     for (const n of ["1", "2", "3"]) assert.doesNotMatch(row(n).textContent!, /no live run/);
     await go("#/");
