@@ -1,5 +1,7 @@
 # Coven
 
+Live spec-level telemetry and an autonomous council of 11 Kiro witches, stitched from 5 zero-framework layers on 1 small VM, so coding agents never fly blind or merge blindly.
+
 Live telemetry for Kiro coding-agent runs. A small local relay collects events from
 `.kiro/hooks`, buffers them when the network is down, and pushes them to a hosted
 dashboard that shows every project, run, stage, credit burn and possible spec
