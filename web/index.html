@@ -2607,13 +2607,13 @@
       ${m.kind === "reject" ? '<div class="status">Binding: the guard of this task\'s flow rejects until new work comes after it.</div>' : ""}
       ${m.kind === "do" ? requestStatus(m, ctx) : waiting.has(m.message_id) ? waitLine(m, ctx) : ""}</li>`;
   }
-  /** An example exchange for an empty chat: five witches, one task. It is a picture of the council at work, never stored or sent. */
+  /** An example exchange for an empty chat: five witches, one made-up task (example-spec#3, not on any board). It is a picture of the council at work, never stored or sent. */
   const SEED_CHAT = [
     { who: "elf", say: "Before we build the retry: could the relay drop duplicate events instead? That would need no new state." },
-    { who: "black-hat", say: "Dropping needs a stable event id. coven-relay#14 already shows ids repeat after a restart, so a retry with a cap is safer." },
+    { who: "black-hat", say: "Dropping needs a stable event id. In the sample task example-spec#3 ids repeat after a restart, so a retry with a cap is safer." },
     { who: "grey-witch", say: "Decision: retry, capped at three tries. Green Witch builds it, White Hat checks it." },
     { who: "green-witch", say: "On it. I will keep to src/coven/relay.py and tests/test_relay.py, and leave a diff claim." },
-    { who: "herald", say: "Reporting: retry with a cap of three is under way on coven-relay#14. Review follows." },
+    { who: "herald", say: "Reporting: retry with a cap of three is under way on example-spec#3. Review follows." },
   ];
   function seedChatHtml() {
     return SEED_CHAT.map((m, i) => `<li class="msg council seed" data-key="seed-${i}">${avatar(m.who)}
@@ -2650,7 +2650,7 @@
     const showSeed = !real.length && !c.earlier && !state.chatEarlier && !localStorage.getItem("coven_chat_seen");
     const thread = (more ? `<div class="chat-more">${more}</div>` : "") + (real.length
       ? `<ol class="chat" aria-label="Conversation" aria-live="polite">${groups.slice(-state.chatShown).map((m) => chatMessage(m, byId, waiting, ctx)).join("")}</ol>`
-      : showSeed ? `<ol class="chat seed-chat" aria-label="Example conversation">${seedChatHtml()}</ol>`
+      : showSeed ? `<ol class="chat seed-chat" aria-label="Example conversation, not a real task">${seedChatHtml()}</ol>`
       : voice("The council is gathered and quiet.", "Say what you want: a question, an idea, or work to do. The Chair answers and hands the work to the witches.", "grey-witch", true));
     if (state.chatSeen) state.chatSeen.primed = true; // from now on, a new message slides in
     const tasks = ((state.board && state.board.project_id === project && state.board.specs) || [])
@@ -2673,6 +2673,7 @@
     return `<div class="chat-page">${demoBanner(seededProject(project) || showSeed)}${pageHeader({ crumbs, title: `Council chat · ${project}`,
         lede: "You decide; the council advises and dispatches. Everyone signed in speaks as Human; a rejection is the one message that binds." })}
       <div class="chat-head">${status}${hostWentOffline(c.hosts, project)}<span class="spacer"></span>${picker}
+        ${!real.length && !c.earlier && !state.chatEarlier && localStorage.getItem("coven_chat_seen") ? `<button class="act quiet" type="button" data-show-example data-key="show-example" title="Show the example exchange again">${icon("plus")}<span>Show the example</span></button>` : ""}
         <button class="act quiet" type="button" data-new-chat data-key="new-chat"${real.length ? "" : " disabled"} title="Start a fresh conversation: the Chair forgets this one">${icon("plus")}<span>New chat</span></button></div>
       ${hostDropHtml(c.hosts, project)}
       <div class="thread" id="chat-thread">${thread}</div>${compose}</div>`;
@@ -3394,6 +3395,7 @@
     root.querySelectorAll("#chat-reject").forEach((el) => el.addEventListener("click", () => { const form = $("chat-form"); if (form) sendChat(form, "reject"); }));
     root.querySelectorAll("[data-chat-more]").forEach((el) => el.addEventListener("click", () => { state.chatShown += 60; render({ keepScroll: true }); }));
     root.querySelectorAll("[data-chat-earlier]").forEach((el) => el.addEventListener("click", async () => { state.chatEarlier = !state.chatEarlier; await loadChat(); render({ keepScroll: true }); }));
+    root.querySelectorAll("[data-show-example]").forEach((el) => el.addEventListener("click", () => { localStorage.removeItem("coven_chat_seen"); render({ keepScroll: true }); }));
     root.querySelectorAll("[data-new-chat]").forEach((el) => el.addEventListener("click", async () => {
       el.disabled = true;
       try {
