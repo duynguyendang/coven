@@ -23,7 +23,7 @@ def run(stdin: TextIO | None = None, stderr: TextIO | None = None) -> int:
             return 0
         cwd = payload.get("cwd")
         base = Path(cwd) if isinstance(cwd, str) and cwd else config.find_root()
-        verdict = guard.decide(payload, base)
+        verdict = guard.decide(payload, base, guard.declared_paths() or None)
         if not verdict or verdict.get("decision") != "deny":
             return 0
         reason = str(verdict.get("reason", "denied"))[:300]
