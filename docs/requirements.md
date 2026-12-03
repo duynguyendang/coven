@@ -197,6 +197,7 @@ anyone but its author. Coven is the flight recorder and the council chamber for 
 | FR-MON4 | A witch no host runs says "not on any host" and when a host last offered her. | Should | Built |
 | FR-MON5 | The stage comes from the task's latest status since the run started (claimed, running, waiting for review, done, failed, queued: re-queued after Retry or a host restart); there is no progress percentage. | Must | Built |
 | FR-MON6 | With nothing running it says "No witch is working right now". The monitor only observes: it never stops, pauses or re-dispatches a run. | Must | Built |
+| FR-MON7 | A closed task shows no running witch: `monitor.runs` omits a run of a closed task with no newer `working` status, and its card hides the RUNNING tag. A rework run stays. | Should | Built |
 
 ### 4.10 Witches working together
 
