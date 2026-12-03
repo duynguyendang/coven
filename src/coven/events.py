@@ -26,6 +26,7 @@ EVENT_TYPES = {
     "tool_call",
     "file_changed",
     "token_usage",
+    "context_compacted",
     "agent_spawned",
     "agent_finished",
     "spec_artifact_updated",
@@ -460,18 +461,6 @@ def normalize_stream(record: dict, *, project_id: str, run_id: str) -> list[dict
         return []
 
     return [make_event(project_id=project_id, run_id=run_id, type="warning", payload_extra={"raw_type": kind or "unknown", "raw_keys": sorted(record)[:12]}, source="stream-json")]
-
-
-def validate_event(event: dict) -> list[str]:
-    errors: list[str] = []
-    for key in ("event_id", "project_id", "run_id", "type", "ts"):
-        if not event.get(key):
-            errors.append(f"missing {key}")
-    if event.get("type") not in EVENT_TYPES:
-        errors.append(f"unknown type {event.get('type')!r}")
-    if not isinstance(event.get("payload", {}), dict):
-        errors.append("payload must be an object")
-    return errors
 
 
 def is_write(event: dict) -> bool:

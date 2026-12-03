@@ -102,14 +102,6 @@ def test_stream_tool_call_carries_the_path():
     assert event["payload"]["path"] == "src/a.py"
 
 
-def test_validate_event_reports_missing_and_unknown_fields():
-    problems = events.validate_event({"event_id": "e", "type": "nonsense"})
-
-    assert "missing project_id" in problems
-    assert "missing run_id" in problems
-    assert any("unknown type" in item for item in problems)
-
-
 def test_is_write_only_matches_mutating_tools():
     assert events.is_write({"type": "tool_call", "payload": {"tool": "fs_write"}})
     assert events.is_write({"type": "tool_call", "payload": {"tool": "str_replace"}})
