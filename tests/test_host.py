@@ -2388,3 +2388,22 @@ def test_an_empty_branch_is_not_said_merged_when_the_base_moved(repo, monkeypatc
         git(r, "commit", "-q", "-m", "other work")
     done, said = _hand_merge_case(repo, monkeypatch, how)
     assert done == [] and said == []
+
+
+def test_chat_run_resumes_and_remembers_under_its_thread_key(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_stream_run(command, cwd, env, timeout, on_step, every, stderr=None):
+        seen.append(command)
+        return ""
+
+    monkeypatch.setattr(council, "stream_run", fake_stream_run)
+    monkeypatch.setattr(council, "final_text", lambda out: ("ok", None))
+    monkeypatch.setattr(council, "session_id", lambda out: "sess-1")
+    env = {"COVEN_ROOT": str(tmp_path), "COVEN_TASK": "chat#m1", "COVEN_THREAD": "thread#main"}
+    host.run_agent(tmp_path, "grey-witch", "hi", env)
+    assert "--resume-id" not in seen[0]
+    assert host.session_for(tmp_path, "thread#main", "grey-witch") == "sess-1"
+    assert host.session_for(tmp_path, "chat#m1", "grey-witch") is None
+    host.run_agent(tmp_path, "grey-witch", "again", {**env, "COVEN_TASK": "chat#m2"})
+    assert seen[1][seen[1].index("--resume-id") + 1] == "sess-1"
