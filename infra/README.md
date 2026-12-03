@@ -238,6 +238,18 @@ board's claim lock holds, and live streams are served from it. The read model is
 SQLite whenever the object starts (it is evicted when idle). Dismissals and claim lease renewals
 are stored too; heartbeats are not (a run reads DISCONNECTED until its next heartbeat after a restart).
 
+Prerequisites. Wrangler needs one of two credentials, and `make deploy-cloudflare` first runs
+`scripts/check-cloudflare.sh`, which only reports which are missing (set `COVEN_CF_STRICT=1` to make it fail):
+
+- **API token:** `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts edit, and Durable Objects) plus
+  `CLOUDFLARE_ACCOUNT_ID`. Use this on a machine with no browser.
+- **Or log in:** `npx wrangler login` (opens a browser).
+
+Without either, nothing is deployed. A `workers.dev` URL that shows a placeholder page, or one that does not
+hold the Coven login card, means no Coven Worker is deployed there yet (the deploy never ran or failed);
+`scripts/check-cloudflare-url.sh` flags it. After the first deploy the API answers 503 until the
+`COVEN_TOKENS` secret is set (step below).
+
 ```bash
 cd server/worker
 npm install                               # wrangler, pinned

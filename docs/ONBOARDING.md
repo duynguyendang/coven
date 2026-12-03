@@ -5,6 +5,7 @@ Follow the steps in order. Each has a check. Details live in the README ("Using 
 ## Checklist
 
 1. **Cloud and token.** Have a Coven cloud URL and an ingest token (a local cloud: `make cloud`, URL `http://127.0.0.1:8787`, token `dev`). Check: open `<url>/#token=<token>`.
+   - Cloudflare Worker cloud: authenticate wrangler with `CLOUDFLARE_API_TOKEN` (Workers Scripts edit, Durable Objects) plus `CLOUDFLARE_ACCOUNT_ID`, or with `npx wrangler login`. Run `make deploy-cloudflare`, then `cd server/worker && npx wrangler secret put COVEN_TOKENS` to set the password. Until the secret exists the API answers 503. A placeholder page at the URL means nothing is deployed there. Details: `infra/README.md`.
 2. **Log in once per machine.** `coven login --cloud-url <url> --token <token>`.
 3. **Start the machine relay.** `coven relay up --machine`. One relay serves every repo on the machine.
 4. **Connect the repo.** From the repo root: `coven init --merge-check 'pytest -q'`.
