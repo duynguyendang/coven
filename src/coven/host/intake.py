@@ -225,6 +225,18 @@ class _Intake:
             self.out(f"host: holds {ref}: {summary}")
         return None
 
+    def _reworker(self, record: dict, tasks: dict, notes: list[dict]):
+        """The rework of a submitted build: the Dev runs again on her branch with what was said (a review, the Chair's
+        report of a merge that broke), in the pool, like a first build."""
+        def rework(task_ref: str, said: list[dict]) -> None:
+            _update(self.root, task_ref, state="running")
+            key = (_RUNS.get(task_ref) or (None, 0))[0] or taskkey.for_task(config.project_id(self.root), tasks[task_ref])
+            _RUNS[task_ref] = (key, self.attempts.get(task_ref, 0) + 1)
+            self.running[task_ref] = self.pool.submit(execute, self.root, tasks[task_ref], record["agent"],
+                                                      self.cloud_runner if record.get("via") == "kiro-web" and self.cloud_runner else self.runner,
+                                                      said, notes, record.get("base"))
+        return rework
+
     def _settle(self, view: dict, chat: dict, notes: list[dict]) -> list[dict]:
         """Auto-merge: act on the verdicts of each submitted build this host holds."""
         tasks = specmap.load(self.root)
@@ -240,13 +252,7 @@ class _Intake:
                     forget_sessions(self.root, ref)
                 continue
 
-            def rework(task_ref: str, said: list[dict], record=record) -> None:
-                _update(self.root, task_ref, state="running")
-                key = (_RUNS.get(task_ref) or (None, 0))[0] or taskkey.for_task(config.project_id(self.root), tasks[task_ref])
-                _RUNS[task_ref] = (key, self.attempts.get(task_ref, 0) + 1)
-                self.running[task_ref] = self.pool.submit(execute, self.root, tasks[task_ref], record["agent"],
-                                                          self.cloud_runner if record.get("via") == "kiro-web" and self.cloud_runner else self.runner,
-                                                          said, notes, record.get("base"))
+            rework = self._reworker(record, tasks, notes)
             try:
                 result = settle_reviews(self.root, ref, record, view, chat, notes, self.runner, rework,
                                         lambda round_, record=record, ref=ref: ask_reviews(self.root, tasks[ref], record["branch"], round_))

@@ -164,7 +164,11 @@ the branch: it holds the task for a person with the reason, once. A review job t
 waited for up to an hour while the Chair queues it again; after that the task is held, and the hold lifts by itself
 when the reviews run again and each gives a verdict (the same for a review that gave none). Chair job ids are random, so a reset round never
 reuses an old job's id. The Chair decides in the main checkout, where the branch is not checked out, so her prompt
-carries the branch's diff (stat and diff, redacted and cut, as for the Elder Witch's review):
+carries the branch's diff (stat and diff, redacted and cut, as for the Elder Witch's review). When the merge itself breaks
+(the branch does not merge cleanly, or `COVEN_MERGE_CHECK` fails on the merged tree), the Chair sends the branch back to the
+Dev with the failing lines of the check's log (pytest `FAILED`/`E`, node:test `not ok`, tsc errors; redacted), at most
+`MAX_MERGE_REWORKS` (2) times: the rework merges the base into the branch first (a conflict is the Dev's to resolve), then the
+reviews and her decision run again. A person's Accept that breaks the merge goes back the same way; after that the task is held:
 
 **Final sign-off on an autonomous host (FR-ST2, with the operator's consent).** When the cloud sets
 `COVEN_AUTONOMOUS_SIGNOFF=1` (or leaves it unset with `COVEN_AUTONOMOUS_PLANS=1`), an autonomous host closes, as
@@ -219,7 +223,12 @@ sequenceDiagram
 The Chair replies with one JSON object `{answer, jobs}`; the host validates it (≤ 6 jobs, known
 witches, never the Dev or the Chair). When no host runs the Chair, the listener (`coven council
 listen`) answers instead; when a host's Chair answers while the listener thinks, the listener stays
-quiet (one voice per message). Inspect witches on a chat request or a council job work in a
+quiet (one voice per message).
+
+**Who answers a message addressed to a witch.** Only a person's `do` addressed to a witch (never the Dev) is run by a
+host: `execute_request` runs her real agent (her own tools and trust kind) and the answer is hers. Every other kind
+(ask, idea, suggestion) is answered by the listener, or by the Chair on a host: the answer is the council's, read-only,
+labelled as given on her behalf, never as her own run. Inspect witches on a chat request or a council job work in a
 throw-away checkout that carries the working copy's uncommitted changes, so "review what I have"
 reviews what the person has.
 
